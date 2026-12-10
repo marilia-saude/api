@@ -1,0 +1,102 @@
+import type { Request, Response } from 'express'
+import tb_cirurgias, { type EtapaCirurgia } from '../../domain/schemas/tb_cirurgias.ts'
+import { authUserId, sendData, sendError, str } from '../../helpers/http.ts'
+
+const ETAPAS: EtapaCirurgia[] = ['solicitacao', 'autorizacao', 'opme', 'agendada', 'realizada', 'faturamento']
+
+function parseDate(value: unknown): Date | null {
+  if (typeof value !== 'string' || !value) return null
+  const parsed = new Date(value.length === 10 ? `${value}T00:00:00.000Z` : value)
+  return Number.isNaN(parsed.getTime()) ? null : parsed
+}
+
+export default class CirurgiaController {
+  static async list(req: Request, res: Response): Promise<Response> {
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+    const filter: Record<string, unknown> = { userId }
+    const etapa = str(req.query['etapa'])
+    const status = str(req.query['status'])
+    const medicoId = str(req.query['medicoId'])
+    const pacienteId = str(req.query['pacienteId'])
+    if (etapa) filter['etapa'] = etapa
+    if (status) filter['status'] = status
+    if (medicoId) filter['medicoId'] = medicoId
+    if (pacienteId) filter['pacienteId'] = pacienteId
+    const cirurgias = await tb_cirurgias.find(filter).sort({ dataPrevista: 1, createdAt: -1 }).limit(1000).lean()
+    return sendData(res, cirurgias)
+  }
+
+  static async pipeline(req: Request, res: Response): Promise<Response> {
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+    const counts = await tb_cirurgias.aggregate([
+      { $match: { userId, status: 'ativa' } },
+      { $group: { _id: '$etapa', total: { $sum: 1 } } },
+    ])
+    const byEtapa: Record<string, number> = Object.fromEntries(ETAPAS.map((e) => [e, 0]))
+    for (const row of counts as Array<{ _id: string; total: number }>) byEtapa[row._id] = row.total
+    return sendData(res, { etapas: ETAPAS, totais: byEtapa })
+  }
+
+  static async create(req: Request, res: Response): Promise<Response> {
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+    const pacienteId = str(req.body?.['pacienteId'])
+    const medicoId = str(req.body?.['medicoId'])
+    const procedimento = str(req.body?.['procedimento'])
+    if (!pacienteId) return sendError(res, 400, 'Informe o paciente.')
+    if (!medicoId) return sendError(res, 400, 'Informe o médico.')
+    if (procedimento.length < 2) return sendError(res, 400, 'Informe o procedimento.')
+    const created = await tb_cirurgias.create({
+      userId,
+      pacienteId,
+      medicoId,
+      procedimento,
+      hospital: str(req.body?.['hospital']) || null,
+      dataPrevista: parseDate(req.body?.['dataPrevista']),
+      etapa: 'solicitacao',
+      status: 'ativa',
+      observacoes: str(req.body?.['observacoes']) || null,
+    })
+    return sendData(res, created.toObject(), 201)
+  }
+
+  static async advance(req: Request, res: Response): Promise<Response> {
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+    const cirurgiaId = str(req.params['cirurgiaId'])
+    const etapa = str(req.body?.['etapa']) as EtapaCirurgia
+    if (!ETAPAS.includes(etapa)) return sendError(res, 400, 'Etapa inválida.')
+    const updated = await tb_cirurgias
+      .findOneAndUpdate({ id: cirurgiaId, userId }, { $set: { etapa } }, { new: true })
+      .lean()
+    if (!updated) return sendError(res, 404, 'Cirurgia não encontrada.')
+    return sendData(res, updated)
+  }
+
+  static async update(req: Request, res: Response): Promise<Response> {
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+    const cirurgiaId = str(req.params['cirurgiaId'])
+    const patch: Record<string, unknown> = {}
+    for (const key of ['procedimento', 'hospital', 'observacoes', 'status'] as const) {
+      const value = str(req.body?.[key])
+      if (value) patch[key] = value
+    }
+    const dataPrevista = parseDate(req.body?.['dataPrevista'])
+    if (dataPrevista) patch['dataPrevista'] = dataPrevista
+    const updated = await tb_cirurgias.findOneAndUpdate({ id: cirurgiaId, userId }, { $set: patch }, { new: true }).lean()
+    if (!updated) return sendError(res, 404, 'Cirurgia não encontrada.')
+    return sendData(res, updated)
+  }
+
+  static async remove(req: Request, res: Response): Promise<Response> {
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+    const cirurgiaId = str(req.params['cirurgiaId'])
+    const removed = await tb_cirurgias.findOneAndDelete({ id: cirurgiaId, userId }).lean()
+    if (!removed) return sendError(res, 404, 'Cirurgia não encontrada.')
+    return sendData(res, { message: 'Cirurgia removida.' })
+  }
+}

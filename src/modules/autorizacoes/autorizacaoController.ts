@@ -1,0 +1,54 @@
+import type { Request, Response } from 'express'
+import tb_autorizacoes from '../../domain/schemas/tb_autorizacoes.ts'
+import { authUserId, sendData, sendError, str } from '../../helpers/http.ts'
+
+export default class AutorizacaoController {
+  static async list(req: Request, res: Response): Promise<Response> {
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+    const filter: Record<string, unknown> = { userId }
+    const cirurgiaId = str(req.query['cirurgiaId'])
+    const status = str(req.query['status'])
+    if (cirurgiaId) filter['cirurgiaId'] = cirurgiaId
+    if (status) filter['status'] = status
+    return sendData(res, await tb_autorizacoes.find(filter).sort({ createdAt: -1 }).limit(1000).lean())
+  }
+
+  static async create(req: Request, res: Response): Promise<Response> {
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+    const cirurgiaId = str(req.body?.['cirurgiaId'])
+    const convenio = str(req.body?.['convenio'])
+    if (!cirurgiaId) return sendError(res, 400, 'Informe a cirurgia.')
+    if (!convenio) return sendError(res, 400, 'Informe o convênio.')
+    const created = await tb_autorizacoes.create({
+      userId,
+      cirurgiaId,
+      guia: str(req.body?.['guia']) || null,
+      convenio,
+      status: 'pendente',
+      observacoes: str(req.body?.['observacoes']) || null,
+    })
+    return sendData(res, created.toObject(), 201)
+  }
+
+  static async setStatus(req: Request, res: Response): Promise<Response> {
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+    const autorizacaoId = str(req.params['autorizacaoId'])
+    const status = str(req.body?.['status'])
+    if (!['pendente', 'aprovada', 'negada'].includes(status)) return sendError(res, 400, 'Status inválido.')
+    const updated = await tb_autorizacoes.findOneAndUpdate({ id: autorizacaoId, userId }, { $set: { status } }, { new: true }).lean()
+    if (!updated) return sendError(res, 404, 'Autorização não encontrada.')
+    return sendData(res, updated)
+  }
+
+  static async remove(req: Request, res: Response): Promise<Response> {
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+    const autorizacaoId = str(req.params['autorizacaoId'])
+    const removed = await tb_autorizacoes.findOneAndDelete({ id: autorizacaoId, userId }).lean()
+    if (!removed) return sendError(res, 404, 'Autorização não encontrada.')
+    return sendData(res, { message: 'Autorização removida.' })
+  }
+}
