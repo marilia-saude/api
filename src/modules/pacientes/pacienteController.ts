@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express'
 import tb_pacientes from '../../domain/schemas/tb_pacientes.ts'
+import tb_cirurgias from '../../domain/schemas/tb_cirurgias.ts'
 import { authUserId, sendData, sendError, str } from '../../helpers/http.ts'
 
 function parseDate(value: unknown): Date | null {
@@ -57,6 +58,11 @@ export default class PacienteController {
     const userId = authUserId(req)
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
     const pacienteId = str(req.params['pacienteId'])
+    // Regra de negócio: paciente com cirurgias não pode ser excluído (histórico clínico).
+    const cirurgias = await tb_cirurgias.countDocuments({ pacienteId, userId })
+    if (cirurgias > 0) {
+      return sendError(res, 409, 'Paciente possui cirurgias registradas e não pode ser excluído.')
+    }
     const removed = await tb_pacientes.findOneAndDelete({ id: pacienteId, userId }).lean()
     if (!removed) return sendError(res, 404, 'Paciente não encontrado.')
     return sendData(res, { message: 'Paciente removido.' })

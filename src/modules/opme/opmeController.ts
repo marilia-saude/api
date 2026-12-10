@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express'
 import tb_opme from '../../domain/schemas/tb_opme.ts'
+import tb_cirurgias from '../../domain/schemas/tb_cirurgias.ts'
 import { authUserId, num, sendData, sendError, str } from '../../helpers/http.ts'
 
 export default class OpmeController {
@@ -18,6 +19,9 @@ export default class OpmeController {
     const item = str(req.body?.['item'])
     if (!cirurgiaId) return sendError(res, 400, 'Informe a cirurgia.')
     if (item.length < 2) return sendError(res, 400, 'Informe o material OPME.')
+    // Regra de negócio: a cirurgia precisa pertencer ao mesmo usuário.
+    const cirurgia = await tb_cirurgias.findOne({ id: cirurgiaId, userId }).lean()
+    if (!cirurgia) return sendError(res, 400, 'Cirurgia não encontrada.')
     const quantidade = num(req.body?.['quantidade'])
     const created = await tb_opme.create({
       userId, cirurgiaId, item,

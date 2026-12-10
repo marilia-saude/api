@@ -10,15 +10,16 @@ import {
   sendPasswordResetEmail,
 } from '../../helpers/email.ts'
 import { normalizePlanCode } from '../../constants/planAccess.ts'
+import { normalizeAccessType, type AccessType } from '../../constants/access.ts'
 import { isAdminEmail } from '../users/adminEmails.ts'
 
 export interface PublicUser {
   id: string
   name: string
   email: string
-  type: 'user' | 'admin'
+  type: AccessType
   /** Espelho legado para clientes antigos. */
-  role: 'user' | 'admin'
+  role: AccessType
   plan: string
   emailVerified: boolean
   status: 'active' | 'inactive' | 'blocked'
@@ -44,8 +45,8 @@ interface UserRecord {
   name: string
   email: string
   passwordHash: string
-  type?: 'user' | 'admin'
-  role?: 'user' | 'admin'
+  type?: AccessType
+  role?: AccessType
   status?: 'active' | 'inactive' | 'blocked'
   emailVerified?: boolean
   emailVerificationTokenHash?: string | null
@@ -80,13 +81,13 @@ export function toPublicUser(user: {
   id: string
   name: string
   email: string
-  type?: 'user' | 'admin'
-  role?: 'user' | 'admin'
+  type?: AccessType
+  role?: AccessType
   plan?: string
   emailVerified?: boolean
   status?: 'active' | 'inactive' | 'blocked'
 }): PublicUser {
-  const type = user.type ?? user.role ?? 'user'
+  const type = normalizeAccessType(user.type ?? user.role)
   return {
     id: user.id,
     name: user.name,

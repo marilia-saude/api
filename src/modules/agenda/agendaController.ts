@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express'
 import tb_agendamentos from '../../domain/schemas/tb_agendamentos.ts'
+import tb_cirurgias from '../../domain/schemas/tb_cirurgias.ts'
 import { authUserId, sendData, sendError, str } from '../../helpers/http.ts'
 
 function parseDate(value: unknown): Date | null {
@@ -24,6 +25,9 @@ export default class AgendaController {
     const data = parseDate(req.body?.['data'])
     if (!cirurgiaId) return sendError(res, 400, 'Informe a cirurgia.')
     if (!data) return sendError(res, 400, 'Data inválida.')
+    // Regra de negócio: a cirurgia precisa pertencer ao mesmo usuário.
+    const cirurgia = await tb_cirurgias.findOne({ id: cirurgiaId, userId }).lean()
+    if (!cirurgia) return sendError(res, 400, 'Cirurgia não encontrada.')
     const created = await tb_agendamentos.create({
       userId, cirurgiaId, data,
       sala: str(req.body?.['sala']) || null,

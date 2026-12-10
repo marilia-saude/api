@@ -4,13 +4,16 @@ import { v4 as uuidv4 } from 'uuid'
 
 export type UserStatus = 'active' | 'inactive' | 'blocked'
 
+/** Papel de acesso: admin (tudo), user (operador do secretariado), assistent (operacional restrito). */
+export type AccessType = 'user' | 'admin' | 'assistent'
+
 export interface IUser {
   id: string
   name: string
   email: string
   passwordHash: string
-  role?: 'user' | 'admin'
-  type: 'user' | 'admin'
+  role?: AccessType
+  type: AccessType
   status: UserStatus
   /** false até o usuário clicar no link de confirmação enviado por e-mail. */
   emailVerified: boolean
@@ -35,7 +38,7 @@ const tb_users = mongoose.model<IUser>(
       name: { type: String, required: true, trim: true },
       email: { type: String, required: true, unique: true, lowercase: true, trim: true },
       passwordHash: { type: String, required: true },
-      type: { type: String, enum: ['user', 'admin'], default: 'user', index: true },
+      type: { type: String, enum: ['user', 'admin', 'assistent'], default: 'user', index: true },
       status: { type: String, enum: ['active', 'inactive', 'blocked'], default: 'inactive', index: true },
       emailVerified: { type: Boolean, default: false, index: true },
       emailVerificationTokenHash: { type: String, default: null },

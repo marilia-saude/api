@@ -1,5 +1,10 @@
 import type { Request, Response } from 'express'
 import tb_cirurgias, { type EtapaCirurgia } from '../../domain/schemas/tb_cirurgias.ts'
+import tb_autorizacoes from '../../domain/schemas/tb_autorizacoes.ts'
+import tb_opme from '../../domain/schemas/tb_opme.ts'
+import tb_agendamentos from '../../domain/schemas/tb_agendamentos.ts'
+import tb_pacientes from '../../domain/schemas/tb_pacientes.ts'
+import tb_medicos from '../../domain/schemas/tb_medicos.ts'
 import { authUserId, sendData, sendError, str } from '../../helpers/http.ts'
 
 const ETAPAS: EtapaCirurgia[] = ['solicitacao', 'autorizacao', 'opme', 'agendada', 'realizada', 'faturamento']
@@ -48,6 +53,13 @@ export default class CirurgiaController {
     if (!pacienteId) return sendError(res, 400, 'Informe o paciente.')
     if (!medicoId) return sendError(res, 400, 'Informe o médico.')
     if (procedimento.length < 2) return sendError(res, 400, 'Informe o procedimento.')
+    // Regra de negócio: paciente e médico precisam pertencer ao mesmo usuário.
+    const [paciente, medico] = await Promise.all([
+      tb_pacientes.findOne({ id: pacienteId, userId }).lean(),
+      tb_medicos.findOne({ id: medicoId, userId }).lean(),
+    ])
+    if (!paciente) return sendError(res, 400, 'Paciente não encontrado.')
+    if (!medico) return sendError(res, 400, 'Médico não encontrado.')
     const created = await tb_cirurgias.create({
       userId,
       pacienteId,
@@ -95,6 +107,16 @@ export default class CirurgiaController {
     const userId = authUserId(req)
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
     const cirurgiaId = str(req.params['cirurgiaId'])
+    // Regra de negócio: cirurgia com autorizações, OPME ou agendamentos não pode ser
+    // excluída (rastro do fluxo). Cancele (status=cancelada) em vez disso.
+    const [autorizacoes, opme, agenda] = await Promise.all([
+      tb_autorizacoes.countDocuments({ cirurgiaId, userId }),
+      tb_opme.countDocuments({ cirurgiaId, userId }),
+      tb_agendamentos.countDocuments({ cirurgiaId, userId }),
+    ])
+    if (autorizacoes > 0 || opme > 0 || agenda > 0) {
+      return sendError(res, 409, 'Cirurgia possui autorizações, OPME ou agendamentos e não pode ser excluída. Cancele a cirurgia.')
+    }
     const removed = await tb_cirurgias.findOneAndDelete({ id: cirurgiaId, userId }).lean()
     if (!removed) return sendError(res, 404, 'Cirurgia não encontrada.')
     return sendData(res, { message: 'Cirurgia removida.' })

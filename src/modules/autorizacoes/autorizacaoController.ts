@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express'
 import tb_autorizacoes from '../../domain/schemas/tb_autorizacoes.ts'
+import tb_cirurgias from '../../domain/schemas/tb_cirurgias.ts'
 import { authUserId, sendData, sendError, str } from '../../helpers/http.ts'
 
 export default class AutorizacaoController {
@@ -21,6 +22,9 @@ export default class AutorizacaoController {
     const convenio = str(req.body?.['convenio'])
     if (!cirurgiaId) return sendError(res, 400, 'Informe a cirurgia.')
     if (!convenio) return sendError(res, 400, 'Informe o convênio.')
+    // Regra de negócio: a cirurgia precisa pertencer ao mesmo usuário.
+    const cirurgia = await tb_cirurgias.findOne({ id: cirurgiaId, userId }).lean()
+    if (!cirurgia) return sendError(res, 400, 'Cirurgia não encontrada.')
     const created = await tb_autorizacoes.create({
       userId,
       cirurgiaId,

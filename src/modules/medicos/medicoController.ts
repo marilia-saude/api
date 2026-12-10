@@ -1,5 +1,7 @@
 import type { Request, Response } from 'express'
 import tb_medicos from '../../domain/schemas/tb_medicos.ts'
+import tb_pacientes from '../../domain/schemas/tb_pacientes.ts'
+import tb_cirurgias from '../../domain/schemas/tb_cirurgias.ts'
 import { authUserId, sendData, sendError, str } from '../../helpers/http.ts'
 
 export default class MedicoController {
@@ -55,6 +57,15 @@ export default class MedicoController {
     const userId = authUserId(req)
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
     const medicoId = str(req.params['medicoId'])
+    // Regra de negócio: médico com pacientes ou cirurgias vinculados não pode ser
+    // excluído (trilha de auditoria clínica). Desative (ativo=false) em vez disso.
+    const [pacientes, cirurgias] = await Promise.all([
+      tb_pacientes.countDocuments({ medicoId, userId }),
+      tb_cirurgias.countDocuments({ medicoId, userId }),
+    ])
+    if (pacientes > 0 || cirurgias > 0) {
+      return sendError(res, 409, 'Médico possui vínculos (pacientes/cirurgias) e não pode ser excluído. Desative o cadastro.')
+    }
     const removed = await tb_medicos.findOneAndDelete({ id: medicoId, userId }).lean()
     if (!removed) return sendError(res, 404, 'Médico não encontrado.')
     return sendData(res, { message: 'Médico removido.' })

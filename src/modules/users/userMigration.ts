@@ -6,7 +6,7 @@ import tb_users from '../../domain/schemas/tb_users.ts'
 let migrationDone = false
 
 /**
- * Migração idempotente do antigo `role` para o campo `type` (admin|user).
+ * Migração idempotente do antigo `role` para o campo `type` (admin|user|assistent).
  * - O `type` passa a ser a fonte de verdade.
  * - O campo legado `role` é removido do documento.
  * - E-mails de ADMIN_EMAILS sempre viram admin (e o dono ganha Pro).
@@ -20,7 +20,8 @@ export async function migrateUserTypes(): Promise<void> {
   const users = await tb_users.collection.find({}).toArray()
   for (const user of users) {
     const legacy = String(user['role'] ?? '').toLowerCase()
-    const type = user['type'] === 'admin' ? 'admin' : user['type'] === 'user' ? 'user' : legacy === 'admin' ? 'admin' : 'user'
+    const rawType = String(user['type'] ?? '').toLowerCase()
+    const type = rawType === 'admin' || rawType === 'assistent' ? rawType : rawType === 'user' ? 'user' : legacy === 'admin' || legacy === 'assistent' ? legacy : 'user'
 
     const patch: Record<string, unknown> = {}
     if (user['type'] !== type) patch['type'] = type

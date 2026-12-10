@@ -2,14 +2,15 @@ import type { NextFunction, Request, Response } from 'express'
 import jwt from 'jsonwebtoken'
 import { env } from '../config/env.ts'
 import { sendError } from '../helpers/http.ts'
+import { normalizeAccessType, type AccessType } from '../constants/access.ts'
 import { normalizePlanCode } from '../constants/planAccess.ts'
 import tb_users from '../domain/schemas/tb_users.ts'
 
 export interface TokenPayload {
   sub: string
-  type?: 'user' | 'admin'
+  type?: AccessType
   /** Compatibilidade com tokens emitidos antes da troca para `type`. */
-  role?: 'user' | 'admin'
+  role?: AccessType
 }
 
 /**
@@ -18,7 +19,7 @@ export interface TokenPayload {
  */
 export interface RequestAuth {
   sub: string
-  type: 'user' | 'admin'
+  type: AccessType
   plan?: string
   status?: 'active' | 'inactive' | 'blocked'
   emailVerified?: boolean
@@ -73,9 +74,10 @@ export async function authMiddleware(req: Request, res: Response, next: NextFunc
       return
     }
 
+    const type = normalizeAccessType(user.type ?? user.role)
     req.auth = {
       sub: user.id,
-      type: user.type ?? user.role ?? 'user',
+      type,
       plan: normalizePlanCode(user.plan),
       status: 'active',
       emailVerified: true,
@@ -95,7 +97,7 @@ export function optionalAuth(req: Request, _res: Response, next: NextFunction): 
 
   try {
     const payload = jwt.verify(token, env.JWT_KEY) as TokenPayload
-    req.auth = { sub: payload.sub, type: payload.type ?? payload.role ?? 'user' }
+    req.auth = { sub: payload.sub, type: normalizeAccessType(payload.type ?? payload.role) }
   } catch {
     // Token inválido é tratado como visitante; rotas protegidas usam authMiddleware.
   }
@@ -108,4 +110,18 @@ export function requireAdmin(req: Request, res: Response, next: NextFunction): v
     return
   }
   next()
+}
+
+/**
+ * Exige um dos papéis informados. status (active/inactive/blocked) já foi
+ * resolvido no authMiddleware — aqui vale só o papel.
+ */
+export function requireRole(...roles: AccessType[]) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (!req.auth || !roles.includes(req.auth.type)) {
+      sendError(res, 403, 'Seu perfil não tem permissão para esta ação.')
+      return
+    }
+    next()
+  }
 }

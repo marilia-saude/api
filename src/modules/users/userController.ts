@@ -12,14 +12,15 @@ import tb_orders from '../../domain/schemas/tb_orders.ts'
 import { authUserId, isEmail, sendData, sendError, str } from '../../helpers/http.ts'
 import { seedDefaultCategories, toPublicUser } from '../auth/authService.ts'
 import { normalizePlanCode } from '../../constants/planAccess.ts'
+import type { AccessType } from '../../constants/access.ts'
 
 interface UserRecord {
   id: string
   name: string
   email: string
   passwordHash: string
-  type?: 'user' | 'admin'
-  role?: 'user' | 'admin'
+  type?: AccessType
+  role?: AccessType
   status?: 'active' | 'inactive' | 'blocked'
   emailVerified?: boolean
   plan?: string
@@ -27,7 +28,7 @@ interface UserRecord {
 }
 
 const USER_STATUSES: Array<'active' | 'inactive' | 'blocked'> = ['active', 'inactive', 'blocked']
-const USER_TYPES = ['user', 'admin']
+const USER_TYPES: AccessType[] = ['user', 'admin', 'assistent']
 
 async function planExists(plan: string): Promise<boolean> {
   if (plan === 'free') return true
@@ -120,7 +121,7 @@ export default class UserController {
     const status = USER_STATUSES.includes(str(req.body['status']) as 'active' | 'inactive' | 'blocked')
       ? (str(req.body['status']) as 'active' | 'inactive' | 'blocked')
       : 'active'
-    const type = str(req.body['type']) === 'admin' ? 'admin' : 'user'
+    const type: AccessType = str(req.body['type']) === 'admin' ? 'admin' : str(req.body['type']) === 'assistent' ? 'assistent' : 'user'
 
     if (name.length < 2) return sendError(res, 400, 'Informe o nome do usuário.')
     if (!isEmail(email)) return sendError(res, 400, 'Informe um e-mail válido.')
@@ -188,15 +189,16 @@ export default class UserController {
     }
 
     if ('type' in req.body) {
-      const type = str(req.body['type'])
-      if (!USER_TYPES.includes(type)) return sendError(res, 400, 'Tipo inválido.')
-      if (type === 'user' && userId === req.auth?.sub) {
+      const rawType = str(req.body['type'])
+      if (!USER_TYPES.includes(rawType as AccessType)) return sendError(res, 400, 'Tipo inválido. Use admin, user ou assistent.')
+      const type = rawType as AccessType
+      if (type !== 'admin' && userId === req.auth?.sub) {
         return sendError(res, 400, 'Você não pode remover o próprio acesso de administrador.')
       }
       const currentType = (found as unknown as { type?: string; role?: string }).type ??
         (found as unknown as { role?: string }).role
-      if (currentType === 'admin' && type === 'user') {
-        // Ao virar usuário comum, deixa de ter a liberação implícita de admin.
+      if (currentType === 'admin' && type !== 'admin') {
+        // Ao deixar de ser admin, perde a liberação implícita de administrador.
         patch['manualAccess'] = false
       }
       patch['type'] = type
