@@ -10,6 +10,36 @@ export type EtapaCirurgia =
   | 'realizada'
   | 'faturamento'
 
+/** Workflow do secretariado (solicitação). Independe da etapa operacional,
+ *  mas transições-chave sincronizam as duas (ver cirurgiaController.advanceSolicitacao). */
+export type SolicitacaoStatus =
+  | 'pendente'
+  | 'em_analise'
+  | 'aguard_doc'
+  | 'autorizada'
+  | 'docs_enviados'
+  | 'docs_recebidos'
+  | 'realizada'
+  | 'faturada'
+  | 'negada'
+  | 'cancelada'
+
+export const SOLICITACAO_STATUS: SolicitacaoStatus[] = [
+  'pendente',
+  'em_analise',
+  'aguard_doc',
+  'autorizada',
+  'docs_enviados',
+  'docs_recebidos',
+  'realizada',
+  'faturada',
+  'negada',
+  'cancelada',
+]
+
+export type TipoCirurgia = 'eletiva' | 'urgencia'
+export type CobrancaStatus = 'pendente' | 'faturada' | 'paga' | 'glosada'
+
 export interface ICirurgia {
   id: string
   userId: string
@@ -21,6 +51,11 @@ export interface ICirurgia {
   etapa: EtapaCirurgia
   status: 'ativa' | 'concluida' | 'cancelada'
   observacoes: string | null
+  /** Workflow do secretariado (telas Solicitações/Realizadas). */
+  solicitacao: SolicitacaoStatus
+  tipo: TipoCirurgia
+  dataRealizacao: Date | null
+  cobranca: CobrancaStatus
   createdAt: Date
   updatedAt: Date
 }
@@ -44,6 +79,20 @@ const tb_cirurgias = mongoose.model<ICirurgia>(
       },
       status: { type: String, enum: ['ativa', 'concluida', 'cancelada'], default: 'ativa', index: true },
       observacoes: { type: String, default: null },
+      solicitacao: {
+        type: String,
+        enum: ['pendente', 'em_analise', 'aguard_doc', 'autorizada', 'docs_enviados', 'docs_recebidos', 'realizada', 'faturada', 'negada', 'cancelada'],
+        default: 'pendente',
+        index: true,
+      },
+      tipo: { type: String, enum: ['eletiva', 'urgencia'], default: 'eletiva' },
+      dataRealizacao: { type: Date, default: null },
+      cobranca: {
+        type: String,
+        enum: ['pendente', 'faturada', 'paga', 'glosada'],
+        default: 'pendente',
+        index: true,
+      },
     },
     { timestamps: true },
   ),
@@ -51,5 +100,7 @@ const tb_cirurgias = mongoose.model<ICirurgia>(
 
 tb_cirurgias.schema.index({ userId: 1, etapa: 1 })
 tb_cirurgias.schema.index({ userId: 1, dataPrevista: -1 })
+tb_cirurgias.schema.index({ userId: 1, solicitacao: 1 })
+tb_cirurgias.schema.index({ userId: 1, cobranca: 1 })
 
 export default tb_cirurgias

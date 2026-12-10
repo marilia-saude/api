@@ -69,6 +69,9 @@ export default class CirurgiaController {
       dataPrevista: parseDate(req.body?.['dataPrevista']),
       etapa: 'solicitacao',
       status: 'ativa',
+      solicitacao: 'pendente',
+      tipo: str(req.body?.['tipo']) === 'urgencia' ? 'urgencia' : 'eletiva',
+      cobranca: 'pendente',
       observacoes: str(req.body?.['observacoes']) || null,
     })
     return sendData(res, created.toObject(), 201)

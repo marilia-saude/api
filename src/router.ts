@@ -10,6 +10,7 @@ import PlanRouter from './modules/plans/planRouter.ts'
 import MedicoRouter from './modules/medicos/medicoRouter.ts'
 import PacienteRouter from './modules/pacientes/pacienteRouter.ts'
 import CirurgiaRouter from './modules/cirurgias/cirurgiaRouter.ts'
+import SolicitacaoRouter from './modules/cirurgias/solicitacaoRouter.ts'
 import AutorizacaoRouter from './modules/autorizacoes/autorizacaoRouter.ts'
 import OpmeRouter from './modules/opme/opmeRouter.ts'
 import AgendaRouter from './modules/agenda/agendaRouter.ts'
@@ -35,6 +36,7 @@ router.use('/webhooks/payments', PaymentWebhookRouter)
 // Domínio MM Gestão Médica — secretariado e cirurgias
 router.use('/medicos', MedicoRouter)
 router.use('/pacientes', PacienteRouter)
+router.use('/cirurgias', SolicitacaoRouter)
 router.use('/cirurgias', CirurgiaRouter)
 router.use('/autorizacoes', AutorizacaoRouter)
 router.use('/opme', OpmeRouter)
