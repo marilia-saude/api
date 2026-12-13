@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express'
 import tb_cirurgias, { SOLICITACAO_STATUS, type SolicitacaoStatus } from '../../domain/schemas/tb_cirurgias.ts'
+import { logEvolucao } from './evolucaoController.ts'
 import tb_pacientes from '../../domain/schemas/tb_pacientes.ts'
 import tb_medicos from '../../domain/schemas/tb_medicos.ts'
 import tb_autorizacoes from '../../domain/schemas/tb_autorizacoes.ts'
@@ -11,6 +12,14 @@ export type Semaforo = { cor: 'verde' | 'amarelo' | 'vermelho'; motivo: string }
 
 function diasEntre(from: Date, to: Date = new Date()): number {
   return Math.floor((to.getTime() - from.getTime()) / 86_400_000)
+}
+
+function alertaValidade(validade: Date | null): string | null {
+  if (!validade || Number.isNaN(validade.getTime())) return null
+  const dias = diasEntre(new Date(), validade)
+  if (dias < 0) return 'Autorização vencida'
+  if (dias <= 15) return `Autorização vence em ${dias} dia(s)`
+  return null
 }
 
 function semaforo(cobranca: string, referencia: Date | null): Semaforo {
@@ -43,6 +52,12 @@ interface Enriquecida {
   convenio: string | null
   diasNaEtapa: number
   temAutorizacaoPendente: boolean
+  guia: string | null
+  validadeAut: Date | null
+  alertaValidade: string | null
+  envio: string | null
+  repasse: string | null
+  motivo: string | null
   semaforo: Semaforo
   createdAt: Date
   updatedAt: Date
@@ -89,6 +104,12 @@ async function enriquecer(
       convenio: paciente?.convenio ?? null,
       diasNaEtapa: diasEntre(updatedAt),
       temAutorizacaoPendente: pendenteSet.has(String(r['id'])),
+      guia: (r['guia'] as string | null) ?? null,
+      validadeAut: r['validadeAut'] ? new Date(String(r['validadeAut'])) : null,
+      alertaValidade: alertaValidade(r['validadeAut'] ? new Date(String(r['validadeAut'])) : null),
+      envio: (r['envio'] as string | null) ?? null,
+      repasse: (r['repasse'] as string | null) ?? null,
+      motivo: (r['motivo'] as string | null) ?? null,
       semaforo: semaforo(cobranca, dataRealizacao),
       createdAt: new Date(String(r['createdAt'] ?? Date.now())),
       updatedAt,
@@ -164,7 +185,18 @@ export default class SolicitacaoController {
     }
     totais['cancelada'] = (totais['cancelada'] ?? 0) + canceladas
     total += canceladas
-    return sendData(res, { totais, total })
+
+    // Alerta de validade: autorizações vencendo em 15 dias ou vencidas,
+    // em solicitações ainda não realizadas/faturadas/canceladas.
+    const limiteValidade = new Date()
+    limiteValidade.setDate(limiteValidade.getDate() + 15)
+    const validadesVencendo = await tb_cirurgias.countDocuments({
+      userId,
+      status: 'ativa',
+      solicitacao: { $nin: ['realizada', 'faturada', 'cancelada'] },
+      validadeAut: { $ne: null, $lte: limiteValidade },
+    })
+    return sendData(res, { totais, total, validadesVencendo })
   }
 
   /**
@@ -194,6 +226,7 @@ export default class SolicitacaoController {
 
     const updated = await tb_cirurgias.findOneAndUpdate({ id: cirurgiaId, userId }, { $set: patch }, { new: true }).lean()
     if (!updated) return sendError(res, 404, 'Cirurgia não encontrada.')
+    await logEvolucao(userId, cirurgiaId, `Solicitação movida para ${solicitacao}.`)
     return sendData(res, updated)
   }
 
@@ -208,6 +241,7 @@ export default class SolicitacaoController {
     }
     const updated = await tb_cirurgias.findOneAndUpdate({ id: cirurgiaId, userId }, { $set: { cobranca } }, { new: true }).lean()
     if (!updated) return sendError(res, 404, 'Cirurgia não encontrada.')
+    await logEvolucao(userId, cirurgiaId, `Cobrança alterada para ${cobranca}.`)
     return sendData(res, updated)
   }
 

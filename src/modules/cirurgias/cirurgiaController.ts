@@ -5,6 +5,7 @@ import tb_opme from '../../domain/schemas/tb_opme.ts'
 import tb_agendamentos from '../../domain/schemas/tb_agendamentos.ts'
 import tb_pacientes from '../../domain/schemas/tb_pacientes.ts'
 import tb_medicos from '../../domain/schemas/tb_medicos.ts'
+import { logEvolucao } from './evolucaoController.ts'
 import { authUserId, sendData, sendError, str } from '../../helpers/http.ts'
 
 const ETAPAS: EtapaCirurgia[] = ['solicitacao', 'autorizacao', 'opme', 'agendada', 'realizada', 'faturamento']
@@ -60,6 +61,9 @@ export default class CirurgiaController {
     ])
     if (!paciente) return sendError(res, 400, 'Paciente não encontrado.')
     if (!medico) return sendError(res, 400, 'Médico não encontrado.')
+    const envioRaw = str(req.body?.['envio'])
+    const envio: 'plataforma' | 'email' | null =
+      envioRaw === 'plataforma' || envioRaw === 'email' ? envioRaw : null
     const created = await tb_cirurgias.create({
       userId,
       pacienteId,
@@ -72,8 +76,13 @@ export default class CirurgiaController {
       solicitacao: 'pendente',
       tipo: str(req.body?.['tipo']) === 'urgencia' ? 'urgencia' : 'eletiva',
       cobranca: 'pendente',
+      guia: str(req.body?.['guia']) || null,
+      validadeAut: parseDate(req.body?.['validadeAut']),
+      envio,
+      repasse: str(req.body?.['repasse']) || null,
       observacoes: str(req.body?.['observacoes']) || null,
     })
+    await logEvolucao(userId, created.id, 'Solicitação criada.')
     return sendData(res, created.toObject(), 201)
   }
 
@@ -87,6 +96,7 @@ export default class CirurgiaController {
       .findOneAndUpdate({ id: cirurgiaId, userId }, { $set: { etapa } }, { new: true })
       .lean()
     if (!updated) return sendError(res, 404, 'Cirurgia não encontrada.')
+    await logEvolucao(userId, cirurgiaId, `Etapa movida para ${etapa}.`)
     return sendData(res, updated)
   }
 
@@ -95,12 +105,24 @@ export default class CirurgiaController {
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
     const cirurgiaId = str(req.params['cirurgiaId'])
     const patch: Record<string, unknown> = {}
-    for (const key of ['procedimento', 'hospital', 'observacoes', 'status'] as const) {
+    for (const key of ['procedimento', 'hospital', 'observacoes', 'status', 'guia', 'repasse', 'motivo'] as const) {
       const value = str(req.body?.[key])
       if (value) patch[key] = value
     }
+    const envio = str(req.body?.['envio'])
+    if (envio) {
+      if (!['plataforma', 'email'].includes(envio)) return sendError(res, 400, 'Envio inválido (plataforma|email).')
+      patch['envio'] = envio
+    }
+    const tipo = str(req.body?.['tipo'])
+    if (tipo) {
+      if (!['eletiva', 'urgencia'].includes(tipo)) return sendError(res, 400, 'Tipo inválido.')
+      patch['tipo'] = tipo
+    }
     const dataPrevista = parseDate(req.body?.['dataPrevista'])
     if (dataPrevista) patch['dataPrevista'] = dataPrevista
+    const validadeAut = parseDate(req.body?.['validadeAut'])
+    if (validadeAut) patch['validadeAut'] = validadeAut
     const updated = await tb_cirurgias.findOneAndUpdate({ id: cirurgiaId, userId }, { $set: patch }, { new: true }).lean()
     if (!updated) return sendError(res, 404, 'Cirurgia não encontrada.')
     return sendData(res, updated)

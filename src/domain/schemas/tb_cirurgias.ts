@@ -40,6 +40,8 @@ export const SOLICITACAO_STATUS: SolicitacaoStatus[] = [
 export type TipoCirurgia = 'eletiva' | 'urgencia'
 export type CobrancaStatus = 'pendente' | 'faturada' | 'paga' | 'glosada'
 
+export type EnvioChannel = 'plataforma' | 'email'
+
 export interface ICirurgia {
   id: string
   userId: string
@@ -56,6 +58,16 @@ export interface ICirurgia {
   tipo: TipoCirurgia
   dataRealizacao: Date | null
   cobranca: CobrancaStatus
+  /** Nº do aviso/guia/protocolo junto ao convênio. */
+  guia: string | null
+  /** Validade da autorização (gera alerta de vencimento no hub). */
+  validadeAut: Date | null
+  /** Canal de envio do pedido: plataforma do convênio ou e-mail. */
+  envio: EnvioChannel | null
+  /** Destino do repasse do honorário (HOSPITAL, COOPERCOC, PARTICULAR...). */
+  repasse: string | null
+  /** Motivo de negada/cancelada/desistência. */
+  motivo: string | null
   createdAt: Date
   updatedAt: Date
 }
@@ -93,6 +105,11 @@ const tb_cirurgias = mongoose.model<ICirurgia>(
         default: 'pendente',
         index: true,
       },
+      guia: { type: String, default: null, trim: true },
+      validadeAut: { type: Date, default: null, index: true },
+      envio: { type: String, enum: ['plataforma', 'email'], default: null },
+      repasse: { type: String, default: null, trim: true },
+      motivo: { type: String, default: null, trim: true },
     },
     { timestamps: true },
   ),
