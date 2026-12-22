@@ -9,12 +9,19 @@ que `node dist/server.js` (PM2) sempre encontre as dependências em
 
 ```bash
 cd ~/apps/marilia-api
-rm -rf node_modules .pnp.cjs .pnp.loader.mjs .yarn yarn.lock package-lock.json
+git fetch origin
+git reset --hard origin/main
+rm -rf node_modules .pnp.cjs .pnp.loader.mjs .yarn package-lock.json
 yarn install --frozen-lockfile
 yarn build
 pm2 restart marilia-api --update-env
 pm2 save
 ```
+
+> **Não apague `yarn.lock`**: ele é versionado no Git. O `--frozen-lockfile`
+> só valida de verdade quando o `yarn.lock` do repositório está presente.
+> Se ele foi removido por engano: `git checkout -- yarn.lock` e rode
+> `yarn install --frozen-lockfile` novamente.
 
 - `yarn --version` deve mostrar `1.22.22` (o Corepack respeita o `packageManager`).
 - Não commitar `.pnp.*`, `.yarn/`, `node_modules/` nem `dist/`.
