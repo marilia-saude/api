@@ -4,6 +4,7 @@
   "private": true,
   "description": "API do MM Gestão Médica — autenticação, secretariado e cirurgias. Arquitetura modelo Kalisto (Express + Mongoose, módulos router/controller/schema, JWT, isolamento por user_id).",
   "type": "module",
+  "packageManager": "yarn@1.22.22",
   "main": "src/server.ts",
   "scripts": {
     "dev": "tsx watch --clear-screen=false src/server.ts",
