@@ -12,12 +12,20 @@ const productionOrigins = [
   'https://mmgestao.com.br',
   'https://www.mmgestao.com.br',
   'https://mm-front.vercel.app',
+  'https://mariliameirelessm.com.br',
+  'https://www.mariliameirelessm.com.br',
 ]
 
-const configuredOrigins = (env.CORS_ORIGINS || '')
+const rawConfiguredOrigins = (env.CORS_ORIGINS || '')
   .split(',')
   .map((origin) => origin.trim())
   .filter(Boolean)
+
+/** `CORS_ORIGINS=*` libera qualquer origem (acesso livre entre front e API). */
+const allowAllOrigins = rawConfiguredOrigins.includes('*')
+
+const configuredOrigins = rawConfiguredOrigins
+  .filter((origin) => origin !== '*')
   .filter((origin) => !isProduction || !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin))
 
 export const ALLOWED_ORIGINS = Array.from(
@@ -30,6 +38,7 @@ function isVercelPreview(origin: string): boolean {
 }
 
 export function isAllowedOrigin(origin: string | undefined): boolean {
+  if (allowAllOrigins) return true
   if (!isProduction) return true
   if (!origin || origin === '*') return true
   return ALLOWED_ORIGINS.includes(origin) || isVercelPreview(origin)

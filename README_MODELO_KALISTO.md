@@ -32,7 +32,7 @@ npm run dev
 | `JWT_KEY` | Segredo dos tokens (obrigatório em produção) |
 | `MONGO_URI` | URI completa do MongoDB. Alternativa: `MONGO_URL`, `MONGO_USER`, `MONGO_PASSWORD`, `MONGO_ENVIRONMENT` |
 | `FRONT_URL` | URL pública do front (usada no link de recuperação e como origem CORS padrão) |
-| `CORS_ORIGINS` | Origens extras separadas por vírgula. Em produção, `kalisto.com.br`, `www.kalisto.com.br` e `kalisto-front.vercel.app` já são liberados automaticamente |
+| `CORS_ORIGINS` | Origens extras separadas por vírgula. Use `CORS_ORIGINS=*` para liberar qualquer origem. Em produção, `mmgestao.com.br`, `mm-front.vercel.app` e `mariliameirelessm.com.br` já são liberados automaticamente |
 | `ADMIN_EMAILS` | E-mails que sempre recebem tipo admin (padrão: `pedroorf@gmail.com`). O cadastro público nunca cria admin |
 | `ADMIN_STRICT` | `true` rebaixa qualquer admin fora de `ADMIN_EMAILS` |
 | `EMAIL_PROVIDER` | `resend` para usar a API do Resend |

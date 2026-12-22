@@ -63,3 +63,14 @@ git pull origin main
 ## Variáveis de ambiente
 
 O `.env` fica no servidor (`~/apps/marilia-api/.env`) e não é versionado.
+
+### CORS / acesso do front
+
+- Para liberar qualquer origem (acesso live, sem bloqueio de CORS): no `.env` do
+  servidor, ajuste `CORS_ORIGINS=*` e reinicie a API.
+- `FRONT_URL` continua sendo a URL pública do front (usada nos links de e-mail);
+  não precisa colocar `*` nele.
+- Com o código atualizado, os domínios `mariliameirelessm.com.br` e
+  `www.mariliameirelessm.com.br` também já são liberados por padrão em produção,
+  mesmo sem `CORS_ORIGINS=*`.
+- Depois de alterar o `.env`: `pm2 restart marilia-api --update-env && pm2 save`.
