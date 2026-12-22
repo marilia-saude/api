@@ -4,11 +4,12 @@ node_modules
 /temp
 temp
 package-lock.json
-yarn.lock
 build
 /build
 dist
 /dist
+.yarn/
+.pnp.*
 exampleMonetizze.json
 CLAUDE.md
 PERFECTPAY_README.md
