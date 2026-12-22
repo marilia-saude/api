@@ -5,23 +5,35 @@ O projeto usa **Yarn 1.22.22** fixado em `package.json` (`packageManager`) e o
 que `node dist/server.js` (PM2) sempre encontre as dependências em
 `node_modules` — nunca use PnP/Yarn 4 neste projeto.
 
-## Build limpo (servidor)
+## Deploy normal (servidor)
 
 ```bash
 cd ~/apps/marilia-api
-git fetch origin
-git reset --hard origin/main
-rm -rf node_modules .pnp.cjs .pnp.loader.mjs .yarn package-lock.json
-yarn install --frozen-lockfile
+git pull origin main
+yarn install
 yarn build
 pm2 restart marilia-api --update-env
 pm2 save
 ```
 
-> **Não apague `yarn.lock`**: ele é versionado no Git. O `--frozen-lockfile`
-> só valida de verdade quando o `yarn.lock` do repositório está presente.
-> Se ele foi removido por engano: `git checkout -- yarn.lock` e rode
-> `yarn install --frozen-lockfile` novamente.
+`yarn install` já usa o `yarn.lock` versionado; `--frozen-lockfile` é opcional
+(apenas para CI/garantir que o lockfile não seja alterado).
+
+> **Não apague `yarn.lock`**: ele é versionado no Git. Se ele for removido por
+> engano: `git checkout -- yarn.lock` e rode `yarn install` novamente.
+
+## Build limpo (só quando precisar)
+
+Se `node_modules` estiver corrompido ou vier de uma instalação antiga com PnP:
+
+```bash
+cd ~/apps/marilia-api
+rm -rf node_modules .pnp.cjs .pnp.loader.mjs .yarn package-lock.json
+yarn install
+yarn build
+pm2 restart marilia-api --update-env
+pm2 save
+```
 
 - `yarn --version` deve mostrar `1.22.22` (o Corepack respeita o `packageManager`).
 - Não commitar `.pnp.*`, `.yarn/`, `node_modules/` nem `dist/`.
@@ -35,7 +47,7 @@ corepack enable
 corepack prepare yarn@1.22.22 --activate
 cd ~/apps/marilia-api
 yarn --version      # 1.22.22
-yarn install --frozen-lockfile
+yarn install
 yarn build
 ```
 
@@ -44,7 +56,7 @@ Se houver um commit local não publicado no servidor (ex.: `chore: wip` com
 
 ```bash
 git fetch origin
-git reset --hard origin/main   # depois que a correção estiver na main
+git reset --hard origin/main
 git pull origin main
 ```
 
