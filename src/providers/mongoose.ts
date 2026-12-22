@@ -11,7 +11,11 @@ function buildUri(): string {
     )
   }
 
-  return `mongodb+srv://${env.MONGO_USER}:${env.MONGO_PASSWORD}@${env.MONGO_URL}/${env.MONGO_ENVIRONMENT}?appName=Cluster0`
+  // Senha/usuário podem conter caracteres reservados de URI (@, :, /, #, ?, %).
+  // Sem escapar, o parser do driver rejeita a URI ("Protocol and host list are required").
+  const user = encodeURIComponent(env.MONGO_USER)
+  const password = encodeURIComponent(env.MONGO_PASSWORD)
+  return `mongodb+srv://${user}:${password}@${env.MONGO_URL}/${env.MONGO_ENVIRONMENT}?appName=Cluster0`
 }
 
 let connection: Promise<typeof mongoose> | null = null

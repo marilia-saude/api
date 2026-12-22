@@ -53,17 +53,13 @@ export const env = {
   SMTP_FROM: process.env['SMTP_FROM'] || process.env['EMAIL_FROM'] || 'MM Gestão Médica <no-reply@mmgestao.com.br>',
   SMTP_SECURE: bool(process.env['SMTP_SECURE'], SMTP_PORT === 465),
 
-  // Bunny Storage (arquivos) — PERSONALIZAR quando for usar.
-  // STORAGE_ZONE: nome da Storage Zone criada no painel da Bunny.
-  // API_KEY: senha da Storage Zone (FTP & API Password).
-  // REGION: vazio = storage.bunnycdn.com (Falkenstein). Ex.: br, de, ny, la, sg, uk, se, etc.
-  // PULL_ZONE: base pública do CDN (Pull Zone), ex.: https://mm-cdn.b-cdn.net
-  BUNNY_STORAGE_ZONE: process.env['BUNNY_STORAGE_ZONE'] || '',
-  BUNNY_API_KEY: process.env['BUNNY_API_KEY'] || '',
-  BUNNY_REGION: process.env['BUNNY_REGION'] || '',
-  BUNNY_PULL_ZONE: (process.env['BUNNY_PULL_ZONE'] || '').replace(/\/$/, ''),
-  // Pasta raiz dentro da zone (ex.: mm). Vazio = raiz.
-  BUNNY_BASE_PATH: (process.env['BUNNY_BASE_PATH'] || '').replace(/^\/+|\/+$/g, ''),
+  // Bunny Storage (arquivos). Aliases legados: BUNNY_API_KEY / BUNNY_PULL_ZONE.
+  BUNNY_STORAGE_ZONE: (process.env['BUNNY_STORAGE_ZONE'] || '').trim(),
+  BUNNY_STORAGE_PASSWORD:
+    process.env['BUNNY_STORAGE_PASSWORD'] || process.env['BUNNY_API_KEY'] || '',
+  BUNNY_STORAGE_ENDPOINT: (process.env['BUNNY_STORAGE_ENDPOINT'] || '').trim(),
+  BUNNY_CDN_URL: (process.env['BUNNY_CDN_URL'] || process.env['BUNNY_PULL_ZONE'] || '').trim(),
+  BUNNY_REGION: (process.env['BUNNY_REGION'] || '').trim(),
 }
 
 export const isProduction = env.ENVIRONMENT === 'PRODUCTION'

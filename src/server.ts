@@ -23,7 +23,7 @@ if (isProduction && /(^|:\/\/)(localhost|127\.0\.0\.1)(:|\/|$)/.test(env.APP_URL
 
 app.disable('x-powered-by')
 app.use(cors({ origin: corsOriginCallback }))
-app.use(express.json({ limit: '2mb' }))
+app.use(express.json({ limit: '12mb' }))
 
 // Garante a conexão (inclusive em ambiente serverless, onde cada invocação é nova).
 app.use(async (_req, _res, next) => {
