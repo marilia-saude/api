@@ -9,7 +9,10 @@ router.use(authMiddleware)
 
 router.get('/', asyncHandler(ArquivoController.list))
 router.post('/', asyncHandler(ArquivoController.upload))
-router.put('/', asyncHandler(ArquivoController.update))
-router.delete('/', asyncHandler(ArquivoController.remove))
+router.get('/:id/download', asyncHandler(ArquivoController.download))
+router.get('/:id', asyncHandler(ArquivoController.get))
+router.put('/:id', asyncHandler(ArquivoController.update))
+router.patch('/:id', asyncHandler(ArquivoController.update))
+router.delete('/:id', asyncHandler(ArquivoController.remove))
 
 export default router

@@ -1,138 +1,666 @@
+import crypto from 'node:crypto'
 import type { Request, Response } from 'express'
-import { deleteObject, isBunnyConfigured, listObjects, publicUrl, renameObject, sanitizePath, uploadBuffer } from '../../providers/bunny.ts'
-import { sendData, sendError, str } from '../../helpers/http.ts'
+import tb_arquivos from '../../domain/schemas/tb_arquivos.ts'
+import tb_medicos from '../../domain/schemas/tb_medicos.ts'
+import tb_pacientes from '../../domain/schemas/tb_pacientes.ts'
+import { env } from '../../config/env.ts'
+import { authUserId, optStr, sendData, sendError, str } from '../../helpers/http.ts'
+import {
+  buildBunnyCdnUrl,
+  buildBunnyStorageUrl,
+  deleteObject,
+  downloadBuffer,
+  isBunnyConfigured,
+  moveObject,
+  sanitizePath,
+  uploadBuffer,
+} from '../../providers/bunny.ts'
 
-/** Limite do corpo: server.ts usa express.json({ limit: '2mb' }); arquivos vão por base64 em chunks. */
-const MAX_BASE64_CHARS = 9_000_000 // ~6,7 MB de arquivo
+/** ~8 MB de arquivo (base64 tem ~33% de overhead). server.ts aceita JSON até 12 MB. */
+const MAX_BASE64_CHARS = 11_000_000
+
+const ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+
 const ALLOWED_EXT = new Set([
-  'pdf', 'png', 'jpg', 'jpeg', 'webp', 'gif',
-  'csv', 'xlsx', 'xls', 'doc', 'docx', 'txt',
-  'mp4', 'webm', 'mp3',
+  'pdf', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tif', 'tiff', 'heic', 'heif',
+  'csv', 'xlsx', 'xls', 'doc', 'docx', 'odt', 'ods', 'odp', 'ppt', 'pptx', 'txt',
+  'mp4', 'webm', 'mp3', 'zip',
 ])
 
-function extOf(name: string): string {
-  const parts = name.toLowerCase().split('.')
-  return parts.length > 1 ? (parts[parts.length - 1] as string) : ''
+const MIME_BY_EXT: Record<string, string> = {
+  pdf: 'application/pdf',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  bmp: 'image/bmp',
+  tif: 'image/tiff',
+  tiff: 'image/tiff',
+  heic: 'image/heic',
+  heif: 'image/heif',
+  csv: 'text/csv',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  xls: 'application/vnd.ms-excel',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  odt: 'application/vnd.oasis.opendocument.text',
+  ods: 'application/vnd.oasis.opendocument.spreadsheet',
+  odp: 'application/vnd.oasis.opendocument.presentation',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  txt: 'text/plain',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mp3: 'audio/mpeg',
+  zip: 'application/zip',
 }
 
-function joinDir(dir: string, name: string): string {
-  const cleanName = sanitizePath(name)
-  if (!dir) return cleanName
-  return sanitizePath(`${dir}/${cleanName}`)
+type Body = Record<string, unknown>
+
+function bodyOf(req: Request): Body {
+  return (req.body && typeof req.body === 'object' ? req.body : {}) as Body
+}
+
+function has(body: Body, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(body, key)
+}
+
+function currentEnvironment(): string {
+  return normalizeEnvironment(env.ENVIRONMENT)
+}
+
+function normalizeEnvironment(raw: string): string {
+  const value = String(raw || 'DEVELOP')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '_')
+  return value || 'DEVELOP'
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function cleanOriginalName(raw: string): string {
+  const base = raw.split(/[\\/]/).pop() ?? ''
+  // eslint-disable-next-line no-control-regex
+  return base.trim().replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 255)
+}
+
+function extensionOf(name: string): string {
+  const index = name.lastIndexOf('.')
+  if (index <= 0 || index === name.length - 1) return ''
+  return name.slice(index + 1).toLowerCase()
+}
+
+function cleanContentType(value: unknown, ext: string): string | null {
+  const raw = str(value).toLowerCase()
+  if (raw) {
+    if (raw.length > 120 || !/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+(?:\s*;.*)?$/i.test(raw)) {
+      return null
+    }
+    return raw
+  }
+  return MIME_BY_EXT[ext] ?? 'application/octet-stream'
+}
+
+function decodeBase64(raw: string): Buffer {
+  let payload = raw.trim()
+  if (payload.startsWith('data:')) {
+    const comma = payload.indexOf(',')
+    if (comma >= 0) payload = payload.slice(comma + 1)
+  }
+  payload = payload.replace(/\s+/g, '')
+  if (!payload) throw new Error('Conteúdo vazio.')
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) throw new Error('base64 inválido.')
+  return Buffer.from(payload, 'base64')
+}
+
+function parseDateInput(value: unknown): Date | null {
+  if (typeof value !== 'string' || !value.trim()) return null
+  const raw = value.trim()
+  const parsed = new Date(/^\d{4}-\d{2}-\d{2}$/.test(raw) ? `${raw}T00:00:00.000Z` : raw)
+  return Number.isNaN(parsed.getTime()) ? null : parsed
+}
+
+function parseDateBound(
+  value: string,
+  end: boolean,
+): { date: Date; inclusive: boolean } | null {
+  const raw = value.trim()
+  if (!raw) return null
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    const date = new Date(`${raw}T00:00:00.000Z`)
+    if (Number.isNaN(date.getTime())) return null
+    if (end) {
+      date.setUTCDate(date.getUTCDate() + 1)
+      return { date, inclusive: false }
+    }
+    return { date, inclusive: true }
+  }
+  const date = new Date(raw)
+  if (Number.isNaN(date.getTime())) return null
+  return { date, inclusive: true }
+}
+
+function randomAlnum16(): string {
+  let out = ''
+  while (out.length < 16) {
+    // 256 / 62 = 4 e resto 8: descarta bytes >= 248 para não enviesar.
+    for (const byte of crypto.randomBytes(24)) {
+      if (byte >= 248) continue
+      out += ALNUM[byte % ALNUM.length]
+      if (out.length === 16) break
+    }
+  }
+  return out
+}
+
+async function generateFileId(): Promise<string> {
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const id = randomAlnum16()
+    if (!(await tb_arquivos.exists({ id }))) return id
+  }
+  throw new Error('Não foi possível gerar um identificador único para o arquivo.')
+}
+
+function buildStoragePath(
+  ambiente: string,
+  medicoId: string,
+  pacienteId: string,
+  fileId: string,
+  ext: string,
+): string {
+  return sanitizePath(`${ambiente}/${medicoId}/${pacienteId}/${fileId}.${ext}`)
+}
+
+async function validateDoctorPatient(
+  userId: string,
+  medicoId: string,
+  pacienteId: string,
+): Promise<string | null> {
+  if (!medicoId) return 'Informe o médico.'
+  if (!pacienteId) return 'Informe o paciente.'
+  const [medico, paciente] = await Promise.all([
+    tb_medicos.exists({ id: medicoId, userId }),
+    tb_pacientes.exists({ id: pacienteId, userId }),
+  ])
+  if (!medico) return 'Médico não encontrado.'
+  if (!paciente) return 'Paciente não encontrado.'
+  return null
+}
+
+function readOptionalText(
+  value: unknown,
+  max: number,
+  label: string,
+): { ok: true; value: string | null } | { ok: false; message: string } {
+  const parsed = optStr(value)
+  if (parsed && parsed.length > max) {
+    return { ok: false, message: `${label} muito longo (máx. ${max} caracteres).` }
+  }
+  return { ok: true, value: parsed }
+}
+
+function readTipo(value: unknown): string | null {
+  const tipo = str(value)
+  if (tipo.length < 2 || tipo.length > 60) return null
+  return tipo
+}
+
+function statusFromBunnyError(message: string): number {
+  return /não encontrado/i.test(message) ? 404 : 502
 }
 
 export default class ArquivoController {
-  /** GET /arquivos?prefix=pasta — lista o conteúdo da Bunny. */
+  /** GET /arquivos — busca por médico, paciente, datas, hospital, tipo, prontuário etc. */
   static async list(req: Request, res: Response): Promise<Response> {
-    if (!isBunnyConfigured()) return sendError(res, 503, 'Armazenamento de arquivos não configurado (Bunny).')
-    const prefix = str(req.query['prefix'])
-    try {
-      const items = await listObjects(prefix)
-      return sendData(res, items.map((i) => ({ ...i, url: i.isDirectory ? null : publicUrl(i.path) })))
-    } catch (error) {
-      return sendError(res, 502, error instanceof Error ? error.message : 'Falha ao listar arquivos.')
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+
+    const conditions: Array<Record<string, unknown>> = [{ userId }]
+
+    const ambienteRaw = str(req.query['ambiente'])
+    if (ambienteRaw !== '*') {
+      conditions.push({ ambiente: ambienteRaw ? normalizeEnvironment(ambienteRaw) : currentEnvironment() })
     }
+
+    const medicoId = str(req.query['medicoId'])
+    if (medicoId) conditions.push({ medicoId })
+    const pacienteId = str(req.query['pacienteId'])
+    if (pacienteId) conditions.push({ pacienteId })
+    const prontuarioId = str(req.query['prontuarioId'])
+    if (prontuarioId) conditions.push({ prontuarioId })
+    const tipo = str(req.query['tipo'])
+    if (tipo) conditions.push({ tipo: new RegExp(`^${escapeRegex(tipo)}$`, 'i') })
+    const hospital = str(req.query['hospital'])
+    if (hospital) conditions.push({ hospital: new RegExp(escapeRegex(hospital), 'i') })
+
+    // Busca textual por nome do médico/paciente (além do id exato acima).
+    const medicoTerm = str(req.query['medico']) || str(req.query['medicoNome'])
+    if (medicoTerm) {
+      const ids = await tb_medicos
+        .find({
+          userId,
+          $or: [{ nome: new RegExp(escapeRegex(medicoTerm), 'i') }, { id: medicoTerm }],
+        })
+        .distinct('id')
+      if (ids.length === 0) {
+        res.setHeader('X-Total-Count', '0')
+        return sendData(res, [])
+      }
+      conditions.push({ medicoId: { $in: ids } })
+    }
+
+    const pacienteTerm = str(req.query['paciente']) || str(req.query['pacienteNome'])
+    if (pacienteTerm) {
+      const ids = await tb_pacientes
+        .find({
+          userId,
+          $or: [{ nome: new RegExp(escapeRegex(pacienteTerm), 'i') }, { id: pacienteTerm }],
+        })
+        .distinct('id')
+      if (ids.length === 0) {
+        res.setHeader('X-Total-Count', '0')
+        return sendData(res, [])
+      }
+      conditions.push({ pacienteId: { $in: ids } })
+    }
+
+    const search = str(req.query['search']) || str(req.query['q'])
+    if (search) {
+      const regex = new RegExp(escapeRegex(search), 'i')
+      conditions.push({
+        $or: [{ nomeOriginal: regex }, { observacoes: regex }, { hospital: regex }, { tipo: regex }],
+      })
+    }
+
+    const inicioRaw =
+      str(req.query['dataInicio']) || str(req.query['dataDe']) || str(req.query['de'])
+    const fimRaw =
+      str(req.query['dataFim']) || str(req.query['dataAte']) || str(req.query['ate'])
+    const dataRange: Record<string, Date> = {}
+    if (inicioRaw) {
+      const bound = parseDateBound(inicioRaw, false)
+      if (!bound) return sendError(res, 400, 'Data inicial inválida.')
+      dataRange['$gte'] = bound.date
+    }
+    if (fimRaw) {
+      const bound = parseDateBound(fimRaw, true)
+      if (!bound) return sendError(res, 400, 'Data final inválida.')
+      if (bound.inclusive) dataRange['$lte'] = bound.date
+      else dataRange['$lt'] = bound.date
+    }
+    if (Object.keys(dataRange).length > 0) conditions.push({ data: dataRange })
+
+    const filter = conditions.length === 1 ? conditions[0] : { $and: conditions }
+    const limitRaw = Number(str(req.query['limit']))
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(Math.floor(limitRaw), 500) : 100
+    const pageRaw = Number(str(req.query['page']))
+    const page = Number.isFinite(pageRaw) && pageRaw > 0 ? Math.floor(pageRaw) : 1
+
+    const [total, items] = await Promise.all([
+      tb_arquivos.countDocuments(filter),
+      tb_arquivos
+        .find(filter)
+        .sort({ data: -1, createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+    ])
+    res.setHeader('X-Total-Count', String(total))
+    return sendData(res, items)
+  }
+
+  /** GET /arquivos/:id — metadados completos + URLs (CDN e direta). */
+  static async get(req: Request, res: Response): Promise<Response> {
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+    const id = str(req.params['id'])
+    const arquivo = await tb_arquivos.findOne({ id, userId }).lean()
+    if (!arquivo) return sendError(res, 404, 'Arquivo não encontrado.')
+    return sendData(res, arquivo)
   }
 
   /**
-   * POST /arquivos — enviar.
-   * body: { nome, pasta?, contentType?, base64 }
+   * POST /arquivos — hospeda o arquivo e registra na tabela de controle.
+   * body: {
+   *   base64, nomeOriginal?, contentType?, tipo,
+   *   medicoId, pacienteId, prontuarioId?, hospital?, data?, observacoes?
+   * }
    */
   static async upload(req: Request, res: Response): Promise<Response> {
-    if (!isBunnyConfigured()) return sendError(res, 503, 'Armazenamento de arquivos não configurado (Bunny).')
-    const nome = str(req.body?.['nome'])
-    const pasta = str(req.body?.['pasta'])
-    const contentType = str(req.body?.['contentType']) || 'application/octet-stream'
-    const base64 = typeof req.body?.['base64'] === 'string' ? (req.body?.['base64'] as string) : ''
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+    if (!isBunnyConfigured()) {
+      return sendError(res, 503, 'Armazenamento de arquivos não configurado (Bunny).')
+    }
 
-    if (nome.length < 2 || nome.length > 180) return sendError(res, 400, 'Informe o nome do arquivo.')
-    if (!ALLOWED_EXT.has(extOf(nome))) return sendError(res, 400, `Extensão não permitida. Use: ${[...ALLOWED_EXT].join(', ')}.`)
-    if (!base64) return sendError(res, 400, 'Envie o conteúdo em base64.')
-    if (base64.length > MAX_BASE64_CHARS) {
-      return sendError(res, 413, 'Arquivo muito grande para envio direto. Comprima ou envie em partes.')
+    const body = bodyOf(req)
+    const base64Raw = typeof body['base64'] === 'string' ? body['base64'] : ''
+    if (!base64Raw.trim()) return sendError(res, 400, 'Envie o conteúdo em base64.')
+    if (base64Raw.length > MAX_BASE64_CHARS) {
+      return sendError(res, 413, 'Arquivo muito grande. Limite de ~8 MB por arquivo.')
     }
 
     let data: Buffer
     try {
-      data = Buffer.from(base64, 'base64')
+      data = decodeBase64(base64Raw)
     } catch {
       return sendError(res, 400, 'base64 inválido.')
     }
     if (data.length === 0) return sendError(res, 400, 'Arquivo vazio.')
 
+    const nomeOriginal = cleanOriginalName(
+      str(body['nomeOriginal']) || str(body['nome']) || (str(body['extensao']) ? `arquivo.${str(body['extensao'])}` : ''),
+    )
+    if (!nomeOriginal) return sendError(res, 400, 'Informe o nome original do arquivo.')
+    const extensao = extensionOf(nomeOriginal)
+    if (!ALLOWED_EXT.has(extensao)) {
+      return sendError(res, 400, `Extensão não permitida. Use: ${[...ALLOWED_EXT].join(', ')}.`)
+    }
+
+    const tipo = readTipo(body['tipo'])
+    if (!tipo) return sendError(res, 400, 'Informe o tipo do arquivo (ex.: exame, laudo, guia).')
+
+    const contentType = cleanContentType(body['contentType'], extensao)
+    if (!contentType) return sendError(res, 400, 'Content-Type inválido.')
+
+    const medicoId = str(body['medicoId'])
+    const pacienteId = str(body['pacienteId'])
+    const refError = await validateDoctorPatient(userId, medicoId, pacienteId)
+    if (refError) return sendError(res, 400, refError)
+
+    const prontuario = readOptionalText(body['prontuarioId'], 120, 'ID do prontuário')
+    if (!prontuario.ok) return sendError(res, 400, prontuario.message)
+    const hospital = readOptionalText(body['hospital'], 160, 'Hospital')
+    if (!hospital.ok) return sendError(res, 400, hospital.message)
+    const observacoes = readOptionalText(body['observacoes'], 2000, 'Observações')
+    if (!observacoes.ok) return sendError(res, 400, observacoes.message)
+
+    const dataRaw = body['data'] ?? body['dataDocumento']
+    let dataDocumento: Date
+    if (dataRaw === undefined || dataRaw === null || dataRaw === '') {
+      dataDocumento = new Date()
+    } else {
+      const parsed = parseDateInput(dataRaw)
+      if (!parsed) return sendError(res, 400, 'Data do documento inválida.')
+      dataDocumento = parsed
+    }
+
+    const ambiente = currentEnvironment()
+    const id = await generateFileId()
+    const path = buildStoragePath(ambiente, medicoId, pacienteId, id, extensao)
+
+    let uploaded
     try {
-      const path = joinDir(pasta, nome)
-      const result = await uploadBuffer(path, data, contentType)
-      return sendData(res, result, 201)
+      uploaded = await uploadBuffer(path, data, contentType)
     } catch (error) {
-      return sendError(res, 502, error instanceof Error ? error.message : 'Falha ao enviar arquivo.')
+      return sendError(res, 502, error instanceof Error ? error.message : 'Falha ao enviar o arquivo.')
+    }
+
+    try {
+      const created = await tb_arquivos.create({
+        id,
+        userId,
+        ambiente,
+        medicoId,
+        pacienteId,
+        prontuarioId: prontuario.value,
+        tipo,
+        nomeOriginal,
+        extensao,
+        contentType,
+        tamanho: data.length,
+        hospital: hospital.value,
+        data: dataDocumento,
+        observacoes: observacoes.value,
+        path,
+        cdnUrl: uploaded.cdnUrl,
+        directUrl: uploaded.directUrl,
+      })
+      return sendData(res, created.toObject(), 201)
+    } catch (error) {
+      await deleteObject(path).catch(() => undefined)
+      throw error
+    }
+  }
+
+  /** GET /arquivos/:id/download — baixa pelo servidor (Content-Disposition). */
+  static async download(req: Request, res: Response): Promise<Response> {
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+    if (!isBunnyConfigured()) {
+      return sendError(res, 503, 'Armazenamento de arquivos não configurado (Bunny).')
+    }
+    const id = str(req.params['id'])
+    const arquivo = await tb_arquivos.findOne({ id, userId }).lean()
+    if (!arquivo) return sendError(res, 404, 'Arquivo não encontrado.')
+
+    try {
+      const { data, contentType } = await downloadBuffer(arquivo.path)
+      const asciiName = arquivo.nomeOriginal.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_')
+      res.setHeader('Content-Type', arquivo.contentType || contentType)
+      res.setHeader('Content-Length', String(data.length))
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(arquivo.nomeOriginal)}`,
+      )
+      res.setHeader('Cache-Control', 'private, no-store')
+      return res.status(200).send(data)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Falha ao baixar o arquivo.'
+      return sendError(res, statusFromBunnyError(message), message)
     }
   }
 
   /**
-   * PUT /arquivos?path=... — editar.
-   * - Renomear/mover: body { novoNome } ou { novaPasta, novoNome }.
-   * - Trocar conteúdo: body { base64, contentType? } (sobrescreve o mesmo path).
-   * - Ambos: troca conteúdo e renomeia.
+   * PUT/PATCH /arquivos/:id — edita metadados e, opcionalmente, conteúdo.
+   * Campos: tipo, hospital, data, observacoes, prontuarioId, nomeOriginal,
+   *         medicoId, pacienteId, base64, contentType.
    */
   static async update(req: Request, res: Response): Promise<Response> {
-    if (!isBunnyConfigured()) return sendError(res, 503, 'Armazenamento de arquivos não configurado (Bunny).')
-    const current = str(req.query['path']) || str(req.body?.['path'])
-    if (!current) return sendError(res, 400, 'Informe ?path= do arquivo atual.')
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+    if (!isBunnyConfigured()) {
+      return sendError(res, 503, 'Armazenamento de arquivos não configurado (Bunny).')
+    }
+    const id = str(req.params['id'])
+    const arquivo = await tb_arquivos.findOne({ id, userId }).lean()
+    if (!arquivo) return sendError(res, 404, 'Arquivo não encontrado.')
 
-    const novoNome = str(req.body?.['novoNome'])
-    const novaPasta = str(req.body?.['novaPasta'])
-    const base64 = typeof req.body?.['base64'] === 'string' ? (req.body?.['base64'] as string) : ''
-    const contentType = str(req.body?.['contentType']) || 'application/octet-stream'
+    const body = bodyOf(req)
+    const patch: Record<string, unknown> = {}
+
+    if (has(body, 'tipo')) {
+      const tipo = readTipo(body['tipo'])
+      if (!tipo) return sendError(res, 400, 'Informe o tipo do arquivo (2 a 60 caracteres).')
+      patch['tipo'] = tipo
+    }
+    if (has(body, 'hospital')) {
+      const parsed = readOptionalText(body['hospital'], 160, 'Hospital')
+      if (!parsed.ok) return sendError(res, 400, parsed.message)
+      patch['hospital'] = parsed.value
+    }
+    if (has(body, 'observacoes')) {
+      const parsed = readOptionalText(body['observacoes'], 2000, 'Observações')
+      if (!parsed.ok) return sendError(res, 400, parsed.message)
+      patch['observacoes'] = parsed.value
+    }
+    if (has(body, 'prontuarioId')) {
+      const parsed = readOptionalText(body['prontuarioId'], 120, 'ID do prontuário')
+      if (!parsed.ok) return sendError(res, 400, parsed.message)
+      patch['prontuarioId'] = parsed.value
+    }
+    if (has(body, 'data') || has(body, 'dataDocumento')) {
+      const parsed = parseDateInput(body['data'] ?? body['dataDocumento'])
+      if (!parsed) return sendError(res, 400, 'Data do documento inválida.')
+      patch['data'] = parsed
+    }
+
+    let extensao = arquivo.extensao
+    if (has(body, 'nomeOriginal') || has(body, 'nome')) {
+      const clean = cleanOriginalName(str(body['nomeOriginal']) || str(body['nome']))
+      if (!clean) return sendError(res, 400, 'Informe o nome original do arquivo.')
+      const nextExt = extensionOf(clean)
+      if (!ALLOWED_EXT.has(nextExt)) {
+        return sendError(res, 400, `Extensão não permitida. Use: ${[...ALLOWED_EXT].join(', ')}.`)
+      }
+      extensao = nextExt
+      patch['nomeOriginal'] = clean
+      patch['extensao'] = nextExt
+    }
+
+    const nextMedicoId = has(body, 'medicoId') ? str(body['medicoId']) : arquivo.medicoId
+    const nextPacienteId = has(body, 'pacienteId') ? str(body['pacienteId']) : arquivo.pacienteId
+    if (has(body, 'medicoId') || has(body, 'pacienteId')) {
+      const refError = await validateDoctorPatient(userId, nextMedicoId, nextPacienteId)
+      if (refError) return sendError(res, 400, refError)
+      patch['medicoId'] = nextMedicoId
+      patch['pacienteId'] = nextPacienteId
+    }
+
+    const extChanged = extensao !== arquivo.extensao
+    const hasBase64 = has(body, 'base64')
+    let newData: Buffer | null = null
+    let contentTypeFinal = arquivo.contentType
+
+    if (hasBase64) {
+      const raw = typeof body['base64'] === 'string' ? body['base64'] : ''
+      if (!raw.trim()) return sendError(res, 400, 'Envie o conteúdo em base64.')
+      if (raw.length > MAX_BASE64_CHARS) {
+        return sendError(res, 413, 'Arquivo muito grande. Limite de ~8 MB por arquivo.')
+      }
+      try {
+        newData = decodeBase64(raw)
+      } catch {
+        return sendError(res, 400, 'base64 inválido.')
+      }
+      if (newData.length === 0) return sendError(res, 400, 'Arquivo vazio.')
+
+      const parsedContentType = cleanContentType(body['contentType'], extensao)
+      if (!parsedContentType) return sendError(res, 400, 'Content-Type inválido.')
+      contentTypeFinal = parsedContentType
+      patch['contentType'] = contentTypeFinal
+      patch['tamanho'] = newData.length
+    } else if (has(body, 'contentType')) {
+      const parsedContentType = cleanContentType(body['contentType'], extensao)
+      if (!parsedContentType) return sendError(res, 400, 'Content-Type inválido.')
+      contentTypeFinal = parsedContentType
+      patch['contentType'] = contentTypeFinal
+    } else if (extChanged) {
+      const mapped = MIME_BY_EXT[extensao] ?? arquivo.contentType
+      contentTypeFinal = mapped
+      patch['contentType'] = mapped
+    }
+
+    const newPath = buildStoragePath(
+      arquivo.ambiente,
+      nextMedicoId,
+      nextPacienteId,
+      arquivo.id,
+      extensao,
+    )
+    const pathChanged = newPath !== arquivo.path
 
     try {
-      let target = sanitizePath(current)
-
-      if (base64) {
-        if (base64.length > MAX_BASE64_CHARS) {
-          return sendError(res, 413, 'Arquivo muito grande para envio direto.')
+      if (newData) {
+        const uploaded = await uploadBuffer(newPath, newData, contentTypeFinal)
+        const updated = await tb_arquivos
+          .findOneAndUpdate(
+            { id, userId },
+            {
+              $set: {
+                ...patch,
+                path: newPath,
+                cdnUrl: uploaded.cdnUrl,
+                directUrl: uploaded.directUrl,
+              },
+            },
+            { returnDocument: 'after' },
+          )
+          .lean()
+        if (!updated) {
+          if (pathChanged) await deleteObject(newPath).catch(() => undefined)
+          return sendError(res, 404, 'Arquivo não encontrado.')
         }
-        const data = Buffer.from(base64, 'base64')
-        if (data.length === 0) return sendError(res, 400, 'Arquivo vazio.')
-        await uploadBuffer(target, data, contentType)
+        if (pathChanged) {
+          await deleteObject(arquivo.path).catch((error) => {
+            console.error('[arquivos] falha ao remover objeto antigo após troca:', error)
+          })
+        }
+        return sendData(res, updated)
       }
 
-      if (novoNome || novaPasta) {
-        const currentParts = target.split('/')
-        const oldName = currentParts[currentParts.length - 1] as string
-        const oldDir = currentParts.slice(0, -1).join('/')
-        const nextName = novoNome || oldName
-        if (extOf(nextName) !== extOf(oldName)) {
-          return sendError(res, 400, 'A extensão do novo nome deve ser igual à original.')
+      if (pathChanged) {
+        let moved
+        try {
+          moved = await moveObject(arquivo.path, newPath, contentTypeFinal)
+        } catch (error) {
+          const message = error instanceof Error ? error.message : 'Falha ao mover o arquivo.'
+          return sendError(res, statusFromBunnyError(message), message)
         }
-        const nextDir = req.body?.['novaPasta'] !== undefined ? novaPasta : oldDir
-        const next = nextDir ? joinDir(nextDir, nextName) : sanitizePath(nextName)
-        if (next !== target) {
-          const renamed = await renameObject(target, next)
-          return sendData(res, renamed)
+        const updated = await tb_arquivos
+          .findOneAndUpdate(
+            { id, userId },
+            {
+              $set: {
+                ...patch,
+                path: newPath,
+                cdnUrl: moved.cdnUrl,
+                directUrl: moved.directUrl,
+              },
+            },
+            { returnDocument: 'after' },
+          )
+          .lean()
+        if (!updated) {
+          await moveObject(newPath, arquivo.path, contentTypeFinal).catch(() => undefined)
+          return sendError(res, 404, 'Arquivo não encontrado.')
         }
+        return sendData(res, updated)
       }
 
-      return sendData(res, { path: target, url: publicUrl(target) })
+      if (Object.keys(patch).length === 0) return sendData(res, arquivo)
+
+      const updated = await tb_arquivos
+        .findOneAndUpdate({ id, userId }, { $set: patch }, { returnDocument: 'after' })
+        .lean()
+      if (!updated) return sendError(res, 404, 'Arquivo não encontrado.')
+      return sendData(res, updated)
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Falha ao editar arquivo.'
-      const status = /não encontrado/i.test(message) ? 404 : 502
-      return sendError(res, status, message)
+      const message = error instanceof Error ? error.message : 'Falha ao atualizar o arquivo.'
+      return sendError(res, 502, message)
     }
   }
 
-  /** DELETE /arquivos?path=... — excluir. */
+  /** DELETE /arquivos/:id — apaga na Bunny e remove o registro de controle. */
   static async remove(req: Request, res: Response): Promise<Response> {
-    if (!isBunnyConfigured()) return sendError(res, 503, 'Armazenamento de arquivos não configurado (Bunny).')
-    const path = str(req.query['path']) || str(req.body?.['path'])
-    if (!path) return sendError(res, 400, 'Informe ?path= do arquivo.')
-    try {
-      const result = await deleteObject(path)
-      return sendData(res, { message: 'Arquivo excluído.', ...result })
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Falha ao excluir arquivo.'
-      const status = /não encontrado/i.test(message) ? 404 : 502
-      return sendError(res, status, message)
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+    if (!isBunnyConfigured()) {
+      return sendError(res, 503, 'Armazenamento de arquivos não configurado (Bunny).')
     }
+    const id = str(req.params['id'])
+    const arquivo = await tb_arquivos.findOne({ id, userId }).lean()
+    if (!arquivo) return sendError(res, 404, 'Arquivo não encontrado.')
+
+    try {
+      await deleteObject(arquivo.path)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Falha ao excluir o arquivo.'
+      // Se o objeto já não existe na Bunny, ainda removemos o registro órfão.
+      if (!/não encontrado/i.test(message)) return sendError(res, 502, message)
+    }
+
+    await tb_arquivos.deleteOne({ id, userId })
+    return sendData(res, {
+      message: 'Arquivo excluído.',
+      id: arquivo.id,
+      path: arquivo.path,
+      cdnUrl: buildBunnyCdnUrl(arquivo.path),
+      directUrl: buildBunnyStorageUrl(arquivo.path),
+    })
   }
 }
