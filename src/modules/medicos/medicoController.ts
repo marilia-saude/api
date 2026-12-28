@@ -3,15 +3,26 @@ import tb_medicos from '../../domain/schemas/tb_medicos.ts'
 import tb_pacientes from '../../domain/schemas/tb_pacientes.ts'
 import tb_cirurgias from '../../domain/schemas/tb_cirurgias.ts'
 import { authUserId, sendData, sendError, str } from '../../helpers/http.ts'
+import { matchesSearch } from '../../helpers/search.ts'
 
 export default class MedicoController {
   static async list(req: Request, res: Response): Promise<Response> {
     const userId = authUserId(req)
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
     const search = str(req.query['search'])
-    const filter: Record<string, unknown> = { userId }
-    if (search) filter['nome'] = { $regex: search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' }
-    const medicos = await tb_medicos.find(filter).sort({ nome: 1 }).limit(500).lean()
+    const especialidade = str(req.query['especialidade']).toLowerCase()
+    const status = str(req.query['status']).toLowerCase()
+    const todos = await tb_medicos.find({ userId }).sort({ nome: 1 }).limit(1000).lean()
+    const medicos = todos.filter((m) => {
+      if (especialidade && (m.especialidade ?? '').toLowerCase() !== especialidade) return false
+      if (status === 'ativo' && !m.ativo) return false
+      if (status === 'inativo' && m.ativo) return false
+      if (!search) return true
+      return matchesSearch(
+        [m.nome, m.crm, `${m.crm}/${m.uf}`, m.uf, m.especialidade, m.telefone, m.email],
+        search,
+      )
+    })
     return sendData(res, medicos)
   }
 
@@ -25,6 +36,7 @@ export default class MedicoController {
     if (nome.length < 2) return sendError(res, 400, 'Informe o nome do médico.')
     if (!crm) return sendError(res, 400, 'Informe o CRM.')
     if (!uf) return sendError(res, 400, 'Informe a UF do CRM.')
+    if (uf.length > 2) return sendError(res, 400, 'UF deve ter 2 letras.')
     if (!especialidade) return sendError(res, 400, 'Informe a especialidade.')
     const created = await tb_medicos.create({
       userId,
@@ -34,6 +46,7 @@ export default class MedicoController {
       especialidade,
       telefone: str(req.body?.['telefone']) || null,
       email: str(req.body?.['email']) || null,
+      ativo: req.body?.['ativo'] === undefined ? true : Boolean(req.body?.['ativo']),
     })
     return sendData(res, created.toObject(), 201)
   }
@@ -43,11 +56,31 @@ export default class MedicoController {
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
     const medicoId = str(req.params['medicoId'])
     const patch: Record<string, unknown> = {}
-    for (const key of ['nome', 'crm', 'uf', 'especialidade', 'telefone', 'email'] as const) {
-      const value = str(req.body?.[key])
-      if (value) patch[key] = key === 'uf' ? value.toUpperCase() : value
+    if (req.body?.['nome'] !== undefined) {
+      const nome = str(req.body['nome'])
+      if (nome.length < 2) return sendError(res, 400, 'Informe o nome do médico.')
+      patch['nome'] = nome
     }
-    if (req.body?.['ativo'] !== undefined) patch['ativo'] = Boolean(req.body?.['ativo'])
+    if (req.body?.['crm'] !== undefined) {
+      const crm = str(req.body['crm'])
+      if (!crm) return sendError(res, 400, 'Informe o CRM.')
+      patch['crm'] = crm
+    }
+    if (req.body?.['uf'] !== undefined) {
+      const uf = str(req.body['uf']).toUpperCase()
+      if (!uf) return sendError(res, 400, 'Informe a UF do CRM.')
+      if (uf.length > 2) return sendError(res, 400, 'UF deve ter 2 letras.')
+      patch['uf'] = uf
+    }
+    if (req.body?.['especialidade'] !== undefined) {
+      const especialidade = str(req.body['especialidade'])
+      if (!especialidade) return sendError(res, 400, 'Informe a especialidade.')
+      patch['especialidade'] = especialidade
+    }
+    for (const key of ['telefone', 'email'] as const) {
+      if (req.body?.[key] !== undefined) patch[key] = str(req.body[key]) || null
+    }
+    if (req.body?.['ativo'] !== undefined) patch['ativo'] = Boolean(req.body['ativo'])
     const updated = await tb_medicos.findOneAndUpdate({ id: medicoId, userId }, { $set: patch }, { new: true }).lean()
     if (!updated) return sendError(res, 404, 'Médico não encontrado.')
     return sendData(res, updated)

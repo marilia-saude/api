@@ -74,3 +74,19 @@ O `.env` fica no servidor (`~/apps/marilia-api/.env`) e não é versionado.
   `www.mariliameirelessm.com.br` também já são liberados por padrão em produção,
   mesmo sem `CORS_ORIGINS=*`.
 - Depois de alterar o `.env`: `pm2 restart marilia-api --update-env && pm2 save`.
+
+## Criar/atualizar usuário admin em produção
+
+```bash
+cd ~/apps/marilia-api
+npx tsx scripts/criar-usuario.ts 'email@exemplo.com' 'SenhaForte@123' admin active 'Nome do Admin'
+```
+
+O script é idempotente: cria a conta se não existir ou atualiza senha/papel/status
+se o e-mail já existir. Contas admin são criadas com `emailVerified: true`,
+`status: active`, plano `pro`, `manualAccess: true` e `planSource: admin`, então
+não são rebaixadas pela migração automática quando `ADMIN_STRICT=false`.
+
+Se `ADMIN_STRICT=true` no `.env`, adicione o e-mail em `ADMIN_EMAILS` (lista
+separada por vírgula) e reinicie com `pm2 restart marilia-api --update-env`;
+caso contrário o admin será rebaixado a `user` no próximo boot.

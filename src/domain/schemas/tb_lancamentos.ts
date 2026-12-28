@@ -12,6 +12,8 @@ export interface ILancamento {
   data: Date
   status: 'pago' | 'pendente'
   cirurgiaId: string | null
+  pacienteId: string | null
+  medicoId: string | null
   createdAt: Date
   updatedAt: Date
 }
@@ -29,6 +31,8 @@ const tb_lancamentos = mongoose.model<ILancamento>(
       data: { type: Date, required: true, index: true },
       status: { type: String, enum: ['pago', 'pendente'], default: 'pendente', index: true },
       cirurgiaId: { type: String, default: null, index: true },
+      pacienteId: { type: String, default: null, index: true },
+      medicoId: { type: String, default: null, index: true },
     },
     { timestamps: true },
   ),

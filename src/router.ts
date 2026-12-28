@@ -17,6 +17,7 @@ import OpmeRouter from './modules/opme/opmeRouter.ts'
 import AgendaRouter from './modules/agenda/agendaRouter.ts'
 import BloqueioRouter from './modules/agenda/bloqueioRouter.ts'
 import FinanceiroRouter from './modules/financeiro/financeiroRouter.ts'
+import RelatorioRouter from './modules/relatorios/relatorioRouter.ts'
 import ArquivoRouter from './modules/arquivos/arquivoRouter.ts'
 
 const router = express.Router()
@@ -46,6 +47,7 @@ router.use('/opme', OpmeRouter)
 router.use('/agenda', AgendaRouter)
 router.use('/agenda/bloqueios', BloqueioRouter)
 router.use('/financeiro', FinanceiroRouter)
+router.use('/relatorios', RelatorioRouter)
 
 // Arquivos (Bunny Storage) — enviar / editar / excluir
 router.use('/arquivos', ArquivoRouter)
