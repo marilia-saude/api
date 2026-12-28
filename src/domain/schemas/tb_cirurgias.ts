@@ -68,6 +68,8 @@ export interface ICirurgia {
   repasse: string | null
   /** Motivo de negada/cancelada/desistência. */
   motivo: string | null
+  /** Indica se a cirurgia tem OPME (o PDF/material será anexado nos documentos). */
+  temOpme: boolean
   createdAt: Date
   updatedAt: Date
 }
@@ -110,6 +112,7 @@ const tb_cirurgias = mongoose.model<ICirurgia>(
       envio: { type: String, enum: ['plataforma', 'email'], default: null },
       repasse: { type: String, default: null, trim: true },
       motivo: { type: String, default: null, trim: true },
+      temOpme: { type: Boolean, default: false },
     },
     { timestamps: true },
   ),

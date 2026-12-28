@@ -7,6 +7,7 @@ export interface IPaciente {
   userId: string
   nome: string
   cpf: string | null
+  carteirinha: string | null
   dataNascimento: Date | null
   convenio: string | null
   telefone: string | null
@@ -24,6 +25,7 @@ const tb_pacientes = mongoose.model<IPaciente>(
       userId: { type: String, required: true, index: true },
       nome: { type: String, required: true, trim: true, index: true },
       cpf: { type: String, default: null, trim: true },
+      carteirinha: { type: String, default: null, trim: true, index: true },
       dataNascimento: { type: Date, default: null },
       convenio: { type: String, default: null, trim: true, index: true },
       telefone: { type: String, default: null },

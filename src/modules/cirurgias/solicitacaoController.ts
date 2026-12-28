@@ -58,6 +58,7 @@ interface Enriquecida {
   envio: string | null
   repasse: string | null
   motivo: string | null
+  temOpme: boolean
   semaforo: Semaforo
   createdAt: Date
   updatedAt: Date
@@ -110,6 +111,7 @@ async function enriquecer(
       envio: (r['envio'] as string | null) ?? null,
       repasse: (r['repasse'] as string | null) ?? null,
       motivo: (r['motivo'] as string | null) ?? null,
+      temOpme: Boolean(r['temOpme']),
       semaforo: semaforo(cobranca, dataRealizacao),
       createdAt: new Date(String(r['createdAt'] ?? Date.now())),
       updatedAt,
