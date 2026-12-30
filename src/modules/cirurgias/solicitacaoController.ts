@@ -59,14 +59,41 @@ interface Enriquecida {
   repasse: string | null
   motivo: string | null
   temOpme: boolean
+  horaPrevista: string | null
+  duracao: string | null
+  bloco: string | null
+  tecnica: string | null
+  regiao: string | null
+  observacoesMedico: string | null
+  regime: string | null
+  diarias: string | null
+  procedencia: string | null
+  codigoAtendimento: string | null
+  acomodacao: string | null
+  classificacaoGestacional: string | null
+  idadeGestacional: string | null
+  alergicoLatex: boolean
+  necessidadesEspeciais: boolean
+  procedimentos: Array<{ nome: string; particular: boolean; lateralidade: string; quantidade: number }>
+  indicacaoClinica: string | null
+  equipamentos: Array<{ equipamento: string; observacoes: string; quantidade: number }>
+  sangue: Array<{ item: string; quantidade: number }>
+  caixas: Array<{ caixa: string; observacoes: string; quantidade: number }>
+  rascunho: boolean
   semaforo: Semaforo
   createdAt: Date
   updatedAt: Date
 }
 
+function sanitizarParaPapel<T extends Record<string, unknown>>(row: T, req: Request): T {
+  if (req.auth?.type === 'admin') return row
+  return { ...row, repasse: null }
+}
+
 async function enriquecer(
   userId: string,
   rows: Array<Record<string, unknown>>,
+  verFinanceiro: boolean,
 ): Promise<Enriquecida[]> {
   const pacienteIds = [...new Set(rows.map((r) => String(r['pacienteId'])))]
   const medicoIds = [...new Set(rows.map((r) => String(r['medicoId'])))]
@@ -109,9 +136,30 @@ async function enriquecer(
       validadeAut: r['validadeAut'] ? new Date(String(r['validadeAut'])) : null,
       alertaValidade: alertaValidade(r['validadeAut'] ? new Date(String(r['validadeAut'])) : null),
       envio: (r['envio'] as string | null) ?? null,
-      repasse: (r['repasse'] as string | null) ?? null,
+      repasse: verFinanceiro ? ((r['repasse'] as string | null) ?? null) : null,
       motivo: (r['motivo'] as string | null) ?? null,
       temOpme: Boolean(r['temOpme']),
+      horaPrevista: (r['horaPrevista'] as string | null) ?? null,
+      duracao: (r['duracao'] as string | null) ?? null,
+      bloco: (r['bloco'] as string | null) ?? null,
+      tecnica: (r['tecnica'] as string | null) ?? null,
+      regiao: (r['regiao'] as string | null) ?? null,
+      observacoesMedico: (r['observacoesMedico'] as string | null) ?? null,
+      regime: (r['regime'] as string | null) ?? null,
+      diarias: (r['diarias'] as string | null) ?? null,
+      procedencia: (r['procedencia'] as string | null) ?? null,
+      codigoAtendimento: (r['codigoAtendimento'] as string | null) ?? null,
+      acomodacao: (r['acomodacao'] as string | null) ?? null,
+      classificacaoGestacional: (r['classificacaoGestacional'] as string | null) ?? null,
+      idadeGestacional: (r['idadeGestacional'] as string | null) ?? null,
+      alergicoLatex: Boolean(r['alergicoLatex']),
+      necessidadesEspeciais: Boolean(r['necessidadesEspeciais']),
+      procedimentos: Array.isArray(r['procedimentos']) ? r['procedimentos'] : [],
+      indicacaoClinica: (r['indicacaoClinica'] as string | null) ?? null,
+      equipamentos: Array.isArray(r['equipamentos']) ? r['equipamentos'] : [],
+      sangue: Array.isArray(r['sangue']) ? r['sangue'] : [],
+      caixas: Array.isArray(r['caixas']) ? r['caixas'] : [],
+      rascunho: Boolean(r['rascunho']),
       semaforo: semaforo(cobranca, dataRealizacao),
       createdAt: new Date(String(r['createdAt'] ?? Date.now())),
       updatedAt,
@@ -149,7 +197,7 @@ export default class SolicitacaoController {
       .limit(1000)
       .lean()) as unknown as Array<Record<string, unknown>>
 
-    let items = await enriquecer(userId, rows)
+    let items = await enriquecer(userId, rows, req.auth?.type === 'admin')
 
     const convenio = str(req.query['convenio']).toLowerCase()
     if (convenio) {
@@ -173,10 +221,14 @@ export default class SolicitacaoController {
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
 
     const counts = await tb_cirurgias.aggregate([
-      { $match: { userId, status: { $ne: 'cancelada' } } },
+      { $match: { userId, status: { $ne: 'cancelada' }, rascunho: { $ne: true } } },
       { $group: { _id: '$solicitacao', total: { $sum: 1 } } },
     ])
-    const canceladas = await tb_cirurgias.countDocuments({ userId, $or: [{ status: 'cancelada' }, { solicitacao: 'cancelada' }] })
+    const canceladas = await tb_cirurgias.countDocuments({
+      userId,
+      rascunho: { $ne: true },
+      $or: [{ status: 'cancelada' }, { solicitacao: 'cancelada' }],
+    })
     const totais: Record<string, number> = Object.fromEntries(SOLICITACAO_STATUS.map((s) => [s, 0]))
     let total = 0
     for (const row of counts as Array<{ _id: string; total: number }>) {
@@ -213,6 +265,10 @@ export default class SolicitacaoController {
     if (!SOLICITACAO_STATUS.includes(solicitacao)) {
       return sendError(res, 400, 'Status de solicitação inválido.')
     }
+    // assistent não acessa Realizadas/Faturamento; a regra fica na API (fonte da verdade).
+    if (req.auth?.type === 'assistent' && (solicitacao === 'realizada' || solicitacao === 'faturada')) {
+      return sendError(res, 403, 'Seu perfil não pode marcar solicitações como realizadas ou faturadas.')
+    }
 
     const patch: Record<string, unknown> = { solicitacao }
     if (solicitacao === 'realizada') {
@@ -229,7 +285,7 @@ export default class SolicitacaoController {
     const updated = await tb_cirurgias.findOneAndUpdate({ id: cirurgiaId, userId }, { $set: patch }, { new: true }).lean()
     if (!updated) return sendError(res, 404, 'Cirurgia não encontrada.')
     await logEvolucao(userId, cirurgiaId, `Solicitação movida para ${solicitacao}.`)
-    return sendData(res, updated)
+    return sendData(res, sanitizarParaPapel(updated as unknown as Record<string, unknown>, req))
   }
 
   /** PATCH /cirurgias/:id/cobranca — atualiza cobrança (pendente|faturada|paga|glosada). */
@@ -244,7 +300,7 @@ export default class SolicitacaoController {
     const updated = await tb_cirurgias.findOneAndUpdate({ id: cirurgiaId, userId }, { $set: { cobranca } }, { new: true }).lean()
     if (!updated) return sendError(res, 404, 'Cirurgia não encontrada.')
     await logEvolucao(userId, cirurgiaId, `Cobrança alterada para ${cobranca}.`)
-    return sendData(res, updated)
+    return sendData(res, sanitizarParaPapel(updated as unknown as Record<string, unknown>, req))
   }
 
   /** GET /cirurgias/realizadas — pós-operatório (realizada + faturada). */
@@ -264,7 +320,7 @@ export default class SolicitacaoController {
       .limit(1000)
       .lean()) as unknown as Array<Record<string, unknown>>
 
-    let items = await enriquecer(userId, rows)
+    let items = await enriquecer(userId, rows, req.auth?.type === 'admin')
     if (apenasAlertas) {
       const limite = new Date()
       limite.setDate(limite.getDate() - ALERTA_DIAS)

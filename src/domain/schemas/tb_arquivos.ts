@@ -16,6 +16,7 @@ export interface IArquivo {
   medicoId: string
   pacienteId: string
   prontuarioId: string | null
+  cirurgiaId: string | null
   tipo: string
   nomeOriginal: string
   extensao: string
@@ -44,6 +45,7 @@ const tb_arquivos = mongoose.model<IArquivo>(
       medicoId: { type: String, required: true, index: true },
       pacienteId: { type: String, required: true, index: true },
       prontuarioId: { type: String, default: null, trim: true, index: true },
+      cirurgiaId: { type: String, default: null, trim: true, index: true },
       tipo: { type: String, required: true, trim: true, index: true },
       nomeOriginal: { type: String, required: true, trim: true },
       extensao: { type: String, required: true, lowercase: true, trim: true },

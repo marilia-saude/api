@@ -48,10 +48,15 @@ export default class OpmeController {
       userId,
       cirurgiaId,
       item,
+      descricao: str(req.body?.['descricao']) || null,
       fornecedor: str(req.body?.['fornecedor']) || null,
       quantidade: Number.isFinite(quantidade) && quantidade > 0 ? Math.floor(quantidade) : 1,
       status: 'solicitado',
     })
+    // Ter item de OPME vinculado implica "Possui OPME = Sim".
+    if (!cirurgia.temOpme) {
+      await tb_cirurgias.updateOne({ id: cirurgiaId, userId }, { $set: { temOpme: true } })
+    }
     return sendData(res, created.toObject(), 201)
   }
 

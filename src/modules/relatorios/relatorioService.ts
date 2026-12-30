@@ -87,11 +87,12 @@ export interface RelatorioResumo {
   porSolicitacao: Record<string, number>
   porCobranca: Record<string, number>
   totalOpme: number
-  totalFinanceiro: number
-  receitas: number
-  despesas: number
-  saldo: number
-  pendente: number
+  /** Dados financeiros: presentes apenas para administradores. */
+  totalFinanceiro?: number
+  receitas?: number
+  despesas?: number
+  saldo?: number
+  pendente?: number
   totalAutorizacoes: number
   autorizacoesPendentes: number
   autorizacoesAprovadas: number
@@ -173,7 +174,7 @@ function tituloPorTipo(tipo: RelatorioTipo): string {
 export async function gerarRelatorio(
   userId: string,
   filtros: RelatorioFiltros,
-  extra?: { cirurgiaId?: string },
+  extra?: { cirurgiaId?: string; incluirFinanceiro?: boolean },
 ): Promise<{
   dados: RelatorioDados
   medicoNome: string | null
@@ -183,8 +184,11 @@ export async function gerarRelatorio(
 }> {
   const inicio = filtros.dataInicio ? parseDayStart(filtros.dataInicio) : null
   const fim = filtros.dataFim ? parseDayEnd(filtros.dataFim) : null
+  const incluirFinanceiro = extra?.incluirFinanceiro !== false
 
-  const [cirurgiasAll, pacientes, medicos, autorizacoesAll, opmeAll, agendamentosAll, lancamentosAll] =
+  // Rascunhos não entram em relatórios (mesma regra do resumo de solicitações):
+  // nem a cirurgia, nem autorizações/OPME/agenda/lançamentos vinculados a ela.
+  const [cirurgiasTodos, pacientes, medicos, autorizacoesRaw, opmeRaw, agendamentosRaw, lancamentosRaw] =
     await Promise.all([
       tb_cirurgias.find({ userId }).sort({ dataPrevista: 1, createdAt: -1 }).limit(2000).lean(),
       tb_pacientes.find({ userId }).limit(3000).lean(),
@@ -192,8 +196,17 @@ export async function gerarRelatorio(
       tb_autorizacoes.find({ userId }).sort({ createdAt: -1 }).limit(3000).lean(),
       tb_opme.find({ userId }).limit(3000).lean(),
       tb_agendamentos.find({ userId }).sort({ data: 1 }).limit(3000).lean(),
-      tb_lancamentos.find({ userId }).sort({ data: -1 }).limit(3000).lean(),
+      incluirFinanceiro ? tb_lancamentos.find({ userId }).sort({ data: -1 }).limit(3000).lean() : Promise.resolve([]),
     ])
+
+  const rascunhoIds = new Set(cirurgiasTodos.filter((c) => c.rascunho).map((c) => String(c.id)))
+  const semCirurgiaRascunho = <T extends { cirurgiaId?: string | null }>(rows: T[]): T[] =>
+    rows.filter((row) => !row.cirurgiaId || !rascunhoIds.has(String(row.cirurgiaId)))
+  const cirurgiasAll = cirurgiasTodos.filter((c) => !c.rascunho)
+  const autorizacoesAll = semCirurgiaRascunho(autorizacoesRaw)
+  const opmeAll = semCirurgiaRascunho(opmeRaw)
+  const agendamentosAll = semCirurgiaRascunho(agendamentosRaw)
+  const lancamentosAll = semCirurgiaRascunho(lancamentosRaw)
 
   const pacienteMap = new Map(pacientes.map((p) => [p.id, p]))
   const medicoMap = new Map(medicos.map((m) => [m.id, m]))
@@ -253,7 +266,7 @@ export async function gerarRelatorio(
       guia: c.guia ?? autorizacoesDaCirurgia[0]?.guia ?? null,
       validadeAut: c.validadeAut ? isoDay(c.validadeAut) : null,
       envio: c.envio ?? null,
-      repasse: c.repasse ?? null,
+      repasse: incluirFinanceiro ? (c.repasse ?? null) : null,
       temOpme: Boolean(c.temOpme),
       cobranca: c.cobranca,
       motivo: c.motivo ?? null,
@@ -280,7 +293,7 @@ export async function gerarRelatorio(
     }
   })
 
-  const financeiroFiltrado = lancamentosAll
+  const financeiroFiltrado = (incluirFinanceiro ? lancamentosAll : [])
     .filter((l) => {
       if (extra?.cirurgiaId && l.cirurgiaId !== extra.cirurgiaId) return false
       const cirurgia = l.cirurgiaId ? cirurgiaMap.get(l.cirurgiaId) : undefined
@@ -348,15 +361,17 @@ export async function gerarRelatorio(
     porSolicitacao,
     porCobranca,
     totalOpme: cirurgias.filter((c) => c.temOpme).length,
-    totalFinanceiro: financeiroFiltrado.length,
-    receitas,
-    despesas,
-    saldo: receitas - despesas,
-    pendente,
     totalAutorizacoes: autorizacoesFiltradas.length,
     autorizacoesPendentes: autorizacoesFiltradas.filter((a) => a.status === 'pendente').length,
     autorizacoesAprovadas: autorizacoesFiltradas.filter((a) => a.status === 'aprovada').length,
     autorizacoesNegadas: autorizacoesFiltradas.filter((a) => a.status === 'negada').length,
+  }
+  if (incluirFinanceiro) {
+    resumo.totalFinanceiro = financeiroFiltrado.length
+    resumo.receitas = receitas
+    resumo.despesas = despesas
+    resumo.saldo = receitas - despesas
+    resumo.pendente = pendente
   }
 
   const medico = filtros.medicoId ? medicoMap.get(filtros.medicoId) : undefined
@@ -378,7 +393,7 @@ export async function gerarRelatorio(
     resumo,
   }
   if (filtros.tipo === 'cirurgias' || filtros.tipo === 'geral') dados.cirurgias = cirurgias
-  if (filtros.tipo === 'financeiro' || filtros.tipo === 'geral') dados.financeiro = financeiroFiltrado
+  if (incluirFinanceiro && (filtros.tipo === 'financeiro' || filtros.tipo === 'geral')) dados.financeiro = financeiroFiltrado
   if (filtros.tipo === 'autorizacoes' || filtros.tipo === 'geral') dados.autorizacoes = autorizacoesFiltradas
 
   return {
@@ -388,4 +403,35 @@ export async function gerarRelatorio(
     periodoInicio: inicio,
     periodoFim: fim,
   }
+}
+
+/** Remove dados financeiros de um relatório/snapshot antes de devolvê-lo a não-administradores. */
+export function redigirDadosFinanceiros(dados: RelatorioDados): RelatorioDados {
+  const clone = JSON.parse(JSON.stringify(dados)) as RelatorioDados
+  delete clone.financeiro
+  // Snapshots antigos podem não ter `resumo`; nunca quebrar a leitura por isso.
+  if (clone.resumo && typeof clone.resumo === 'object') {
+    delete clone.resumo.totalFinanceiro
+    delete clone.resumo.receitas
+    delete clone.resumo.despesas
+    delete clone.resumo.saldo
+    delete clone.resumo.pendente
+  }
+  if (Array.isArray(clone.cirurgias)) {
+    for (const cirurgia of clone.cirurgias) {
+      cirurgia.repasse = null
+    }
+  }
+  return clone
+}
+
+/** Remove chaves financeiras de um resumo (usado na listagem de relatórios salvos). */
+export function redigirResumoFinanceiro(resumo: Record<string, unknown>): Record<string, unknown> {
+  const clone = { ...resumo }
+  delete clone['totalFinanceiro']
+  delete clone['receitas']
+  delete clone['despesas']
+  delete clone['saldo']
+  delete clone['pendente']
+  return clone
 }

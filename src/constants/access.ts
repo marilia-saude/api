@@ -8,7 +8,8 @@
  *
  * papel (tb_users.type): admin | user | assistent
  *  - admin: acesso total, incluindo gestão de usuários e financeiro.
- *  - user: operador do secretariado — CRUD do domínio + financeiro, sem gestão de usuários.
+ *  - user: operador do secretariado — CRUD do domínio (sem excluir médicos/pacientes,
+ *    sem financeiro e sem valores financeiros de médicos), sem gestão de usuários.
  *  - assistent: operacional restrito — leitura + criação/atualização operacional
  *    (cirurgias, autorizações, OPME, agenda), SEM excluir, SEM financeiro, SEM gestão.
  */
@@ -21,12 +22,12 @@ export function normalizeAccessType(value: unknown): AccessType {
   return value === 'admin' || value === 'assistent' ? value : 'user'
 }
 
-/** Recursos que exigem admin ou user (assistent não entra). */
+/** Recursos exclusivos do administrador (financeiro e gestão de usuários). */
 export const RESTRICTED_RESOURCES = ['financeiro', 'users'] as const
 
 export function canAccessResource(type: AccessType, resource: string): boolean {
   if (type === 'admin') return true
-  if ((RESTRICTED_RESOURCES as readonly string[]).includes(resource)) return type === 'user'
+  if ((RESTRICTED_RESOURCES as readonly string[]).includes(resource)) return false
   return true
 }
 

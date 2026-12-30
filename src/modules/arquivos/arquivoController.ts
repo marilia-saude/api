@@ -3,6 +3,7 @@ import type { Request, Response } from 'express'
 import tb_arquivos from '../../domain/schemas/tb_arquivos.ts'
 import tb_medicos from '../../domain/schemas/tb_medicos.ts'
 import tb_pacientes from '../../domain/schemas/tb_pacientes.ts'
+import tb_cirurgias from '../../domain/schemas/tb_cirurgias.ts'
 import { env } from '../../config/env.ts'
 import { authUserId, optStr, sendData, sendError, str } from '../../helpers/http.ts'
 import {
@@ -232,6 +233,8 @@ export default class ArquivoController {
     if (pacienteId) conditions.push({ pacienteId })
     const prontuarioId = str(req.query['prontuarioId'])
     if (prontuarioId) conditions.push({ prontuarioId })
+    const cirurgiaId = str(req.query['cirurgiaId'])
+    if (cirurgiaId) conditions.push({ cirurgiaId })
     const tipo = str(req.query['tipo'])
     if (tipo) conditions.push({ tipo: new RegExp(`^${escapeRegex(tipo)}$`, 'i') })
     const hospital = str(req.query['hospital'])
@@ -374,6 +377,12 @@ export default class ArquivoController {
 
     const prontuario = readOptionalText(body['prontuarioId'], 120, 'ID do prontuário')
     if (!prontuario.ok) return sendError(res, 400, prontuario.message)
+    const cirurgiaRaw = readOptionalText(body['cirurgiaId'], 120, 'Cirurgia')
+    if (!cirurgiaRaw.ok) return sendError(res, 400, cirurgiaRaw.message)
+    if (cirurgiaRaw.value) {
+      const cirurgiaOk = await tb_cirurgias.exists({ id: cirurgiaRaw.value, userId })
+      if (!cirurgiaOk) return sendError(res, 400, 'Cirurgia não encontrada.')
+    }
     const hospital = readOptionalText(body['hospital'], 160, 'Hospital')
     if (!hospital.ok) return sendError(res, 400, hospital.message)
     const observacoes = readOptionalText(body['observacoes'], 2000, 'Observações')
@@ -408,6 +417,7 @@ export default class ArquivoController {
         medicoId,
         pacienteId,
         prontuarioId: prontuario.value,
+        cirurgiaId: cirurgiaRaw.value,
         tipo,
         nomeOriginal,
         extensao,
@@ -492,6 +502,15 @@ export default class ArquivoController {
       const parsed = readOptionalText(body['prontuarioId'], 120, 'ID do prontuário')
       if (!parsed.ok) return sendError(res, 400, parsed.message)
       patch['prontuarioId'] = parsed.value
+    }
+    if (has(body, 'cirurgiaId')) {
+      const parsed = readOptionalText(body['cirurgiaId'], 120, 'Cirurgia')
+      if (!parsed.ok) return sendError(res, 400, parsed.message)
+      if (parsed.value) {
+        const cirurgiaOk = await tb_cirurgias.exists({ id: parsed.value, userId })
+        if (!cirurgiaOk) return sendError(res, 400, 'Cirurgia não encontrada.')
+      }
+      patch['cirurgiaId'] = parsed.value
     }
     if (has(body, 'data') || has(body, 'dataDocumento')) {
       const parsed = parseDateInput(body['data'] ?? body['dataDocumento'])

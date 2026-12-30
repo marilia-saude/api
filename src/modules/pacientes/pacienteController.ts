@@ -11,6 +11,11 @@ function parseDate(value: unknown): Date | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed
 }
 
+function parseSexo(value: unknown): 'masculino' | 'feminino' | 'outro' | null {
+  const raw = str(value).toLowerCase()
+  return raw === 'masculino' || raw === 'feminino' || raw === 'outro' ? raw : null
+}
+
 export default class PacienteController {
   static async list(req: Request, res: Response): Promise<Response> {
     const userId = authUserId(req)
@@ -30,7 +35,7 @@ export default class PacienteController {
         if (medicoId && p.medicoId !== medicoId) return false
         if (!search) return true
         return matchesSearch(
-          [p.nome, p.cpf, p.carteirinha, p.convenio, p.telefone, p.observacoes, p.medicoNome],
+          [p.nome, p.cpf, p.carteirinha, p.convenio, p.telefone, p.observacoes, p.medicoNome, p.email, p.celular, p.whatsapp, p.rne, p.passaporte],
           search,
         )
       })
@@ -55,6 +60,13 @@ export default class PacienteController {
       dataNascimento: parseDate(req.body?.['dataNascimento']),
       convenio: str(req.body?.['convenio']) || null,
       telefone: str(req.body?.['telefone']) || null,
+      sexo: parseSexo(req.body?.['sexo']),
+      rne: str(req.body?.['rne']) || null,
+      passaporte: str(req.body?.['passaporte']) || null,
+      plano: str(req.body?.['plano']) || null,
+      email: str(req.body?.['email']).toLowerCase() || null,
+      celular: str(req.body?.['celular']) || null,
+      whatsapp: str(req.body?.['whatsapp']) || null,
       medicoId,
       observacoes: str(req.body?.['observacoes']) || null,
     })
@@ -71,9 +83,11 @@ export default class PacienteController {
       if (nome.length < 2) return sendError(res, 400, 'Informe o nome do paciente.')
       patch['nome'] = nome
     }
-    for (const key of ['cpf', 'carteirinha', 'convenio', 'telefone', 'medicoId', 'observacoes'] as const) {
+    for (const key of ['cpf', 'carteirinha', 'convenio', 'telefone', 'medicoId', 'observacoes', 'rne', 'passaporte', 'plano', 'celular', 'whatsapp'] as const) {
       if (req.body?.[key] !== undefined) patch[key] = str(req.body[key]) || null
     }
+    if (req.body?.['email'] !== undefined) patch['email'] = str(req.body['email']).toLowerCase() || null
+    if (req.body?.['sexo'] !== undefined) patch['sexo'] = parseSexo(req.body['sexo'])
     if (req.body?.['medicoId']) {
       const medico = await tb_medicos.exists({ id: str(req.body['medicoId']), userId })
       if (!medico) return sendError(res, 400, 'Médico responsável não encontrado.')

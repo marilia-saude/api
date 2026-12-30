@@ -8,9 +8,16 @@ import {
   RELATORIO_TIPOS,
   gerarRelatorio,
   parseRelatorioFiltros,
+  redigirDadosFinanceiros,
+  redigirResumoFinanceiro,
+  type RelatorioDados,
   type RelatorioFiltros,
 } from './relatorioService.ts'
 import type { RelatorioTipo } from '../../domain/schemas/tb_relatorios.ts'
+
+function ehAdmin(req: Request): boolean {
+  return req.auth?.type === 'admin'
+}
 
 interface ContextoFiltros {
   filtros?: RelatorioFiltros
@@ -66,7 +73,11 @@ export default class RelatorioController {
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
     const contexto = await resolverFiltros(userId, inputDeRequisicao(req))
     if (contexto.error || !contexto.filtros) return sendError(res, 400, contexto.error ?? 'Filtros inválidos.')
-    const resultado = await gerarRelatorio(userId, contexto.filtros)
+    const admin = ehAdmin(req)
+    if (!admin && contexto.filtros.tipo === 'financeiro') {
+      return sendError(res, 403, 'Relatórios financeiros são restritos a administradores.')
+    }
+    const resultado = await gerarRelatorio(userId, contexto.filtros, { incluirFinanceiro: admin })
     return sendData(res, resultado.dados)
   }
 
@@ -78,14 +89,19 @@ export default class RelatorioController {
     if (nome.length < 2) return sendError(res, 400, 'Informe um nome para o relatório.')
     const contexto = await resolverFiltros(userId, inputDeRequisicao(req))
     if (contexto.error || !contexto.filtros) return sendError(res, 400, contexto.error ?? 'Filtros inválidos.')
-    const resultado = await gerarRelatorio(userId, contexto.filtros)
+    const admin = ehAdmin(req)
+    if (!admin && contexto.filtros.tipo === 'financeiro') {
+      return sendError(res, 403, 'Relatórios financeiros são restritos a administradores.')
+    }
+    const resultado = await gerarRelatorio(userId, contexto.filtros, { incluirFinanceiro: admin })
+    const dadosSalvar = admin ? resultado.dados : redigirDadosFinanceiros(resultado.dados)
     const created = await tb_relatorios.create({
       userId,
       nome,
       descricao: str(req.body?.['descricao']) || null,
       tipo: contexto.filtros.tipo,
       filtros: { ...contexto.filtros },
-      dados: resultado.dados as unknown as Record<string, unknown>,
+      dados: dadosSalvar as unknown as Record<string, unknown>,
       medicoId: contexto.filtros.medicoId,
       medicoNome: resultado.medicoNome,
       pacienteId: contexto.filtros.pacienteId,
@@ -113,6 +129,8 @@ export default class RelatorioController {
     const docs = await tb_relatorios.find({ userId }).sort({ createdAt: -1 }).limit(1000).lean()
     const items = docs
       .filter((doc) => {
+        // Relatórios financeiros (inclusive legados) não aparecem para não-admin.
+        if (req.auth?.type !== 'admin' && doc.tipo === 'financeiro') return false
         if (tipo && doc.tipo !== tipo) return false
         if (medicoId && doc.medicoId !== medicoId) return false
         if (pacienteId && doc.pacienteId !== pacienteId) return false
@@ -133,6 +151,9 @@ export default class RelatorioController {
       })
       .map((doc) => {
         const dados = (doc.dados ?? {}) as { resumo?: Record<string, unknown> }
+        const resumo = ehAdmin(req)
+          ? (dados.resumo ?? {})
+          : redigirResumoFinanceiro(dados.resumo ?? {})
         return {
           id: doc.id,
           userId: doc.userId,
@@ -146,7 +167,7 @@ export default class RelatorioController {
           pacienteNome: doc.pacienteNome ?? null,
           periodoInicio: doc.periodoInicio ? isoDay(doc.periodoInicio) : null,
           periodoFim: doc.periodoFim ? isoDay(doc.periodoFim) : null,
-          resumo: dados.resumo ?? {},
+          resumo,
           createdAt: doc.createdAt,
           updatedAt: doc.updatedAt,
         }
@@ -160,6 +181,18 @@ export default class RelatorioController {
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
     const doc = await tb_relatorios.findOne({ id: str(req.params['relatorioId']), userId }).lean()
     if (!doc) return sendError(res, 404, 'Relatório não encontrado.')
+    const admin = ehAdmin(req)
+    if (!admin && doc.tipo === 'financeiro') {
+      return sendError(res, 403, 'Relatórios financeiros são restritos a administradores.')
+    }
+    if (!admin) {
+      const dados = doc.dados as unknown as RelatorioDados | undefined
+      return sendData(res, {
+        ...doc,
+        resumo: redigirResumoFinanceiro((dados?.resumo ?? {}) as Record<string, unknown>),
+        dados: dados ? redigirDadosFinanceiros(dados) : dados,
+      })
+    }
     return sendData(res, doc)
   }
 
@@ -177,10 +210,11 @@ export default class RelatorioController {
     const userId = authUserId(req)
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
     const cirurgiaId = str(req.params['cirurgiaId'])
+    const admin = ehAdmin(req)
     const dados = await gerarRelatorio(
       userId,
       { tipo: 'cirurgias', dataInicio: null, dataFim: null, medicoId: null, pacienteId: null },
-      { cirurgiaId },
+      { cirurgiaId, incluirFinanceiro: admin },
     )
     if (!dados.dados.cirurgias || dados.dados.cirurgias.length === 0) {
       return sendError(res, 404, 'Cirurgia não encontrada.')
@@ -189,7 +223,10 @@ export default class RelatorioController {
   }
 
   /** GET /relatorios/opcoes — tipos disponíveis (atalho simples para o front). */
-  static async opcoes(_req: Request, res: Response): Promise<Response> {
-    return sendData(res, { tipos: RELATORIO_TIPOS as RelatorioTipo[] })
+  static async opcoes(req: Request, res: Response): Promise<Response> {
+    const tipos = ehAdmin(req)
+      ? (RELATORIO_TIPOS as RelatorioTipo[])
+      : (RELATORIO_TIPOS.filter((t) => t !== 'financeiro') as RelatorioTipo[])
+    return sendData(res, { tipos })
   }
 }
