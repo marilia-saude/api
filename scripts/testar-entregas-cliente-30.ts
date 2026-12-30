@@ -196,7 +196,7 @@ async function main(): Promise<void> {
     const draft = await request(
       'POST',
       '/cirurgias',
-      { pacienteId: pacienteAdmin.id, medicoId: medicoAdmin.id, rascunho: true },
+      { pacienteId: pacienteAdmin.id, medicoId: medicoAdmin.id, rascunho: true, tecnica: 'Tecnica do rascunho' },
       admin.token,
     )
     assert.equal(draft.status, 201, JSON.stringify(draft.body))
@@ -221,10 +221,49 @@ async function main(): Promise<void> {
     assert.equal(getDraft.status, 200, JSON.stringify(getDraft.body))
     assert.equal(getDraft.body.data.rascunho, true)
 
-    // Rascunho também não entra em relatórios.
-    const relSoRascunho = await request('POST', '/relatorios/gerar', { tipo: 'cirurgias' }, admin.token)
+    // Rascunho também não entra em relatórios (nem autorizações/lançamentos vinculados a ele).
+    const draftRel = await request(
+      'POST',
+      '/cirurgias',
+      { pacienteId: pacienteAdmin.id, medicoId: medicoAdmin.id, rascunho: true, tecnica: 'Tecnica rascunho rel' },
+      admin.token,
+    )
+    assert.equal(draftRel.status, 201, JSON.stringify(draftRel.body))
+    assert.equal(draftRel.body.data.procedimento, '', 'Técnica não deve virar procedimento de rascunho')
+    const draftRelId = draftRel.body.data.id as string
+    await tb_autorizacoes.create({
+      id: randomUUID(),
+      userId: admin.user.id,
+      cirurgiaId: draftRelId,
+      convenio: 'Convenio Rascunho',
+      status: 'pendente',
+      validade: new Date('2027-01-01'),
+      guia: 'GUIA-RASCUNHO',
+      observacoes: null,
+    })
+    await tb_lancamentos.create({
+      id: randomUUID(),
+      userId: admin.user.id,
+      tipo: 'receita',
+      valor: 777,
+      descricao: 'Lancamento de rascunho',
+      categoria: 'Honorarios',
+      data: new Date('2026-12-30'),
+      status: 'pendente',
+      cirurgiaId: draftRelId,
+    })
+    const relSoRascunho = await request('POST', '/relatorios/gerar', { tipo: 'geral' }, admin.token)
     assert.equal(relSoRascunho.status, 200, JSON.stringify(relSoRascunho.body))
     assert.equal((relSoRascunho.body.data.cirurgias as unknown[]).length, 0, 'Rascunho não deve entrar em relatórios')
+    assert.equal((relSoRascunho.body.data.autorizacoes as unknown[]).length, 0, 'Autorização de rascunho não deve entrar em relatórios')
+    assert.ok(
+      !(relSoRascunho.body.data.financeiro as Array<Record<string, any>>).some((f) => f.descricao === 'Lancamento de rascunho'),
+      'Lançamento de rascunho não deve entrar em relatórios',
+    )
+    // Remove o rascunho auxiliar (e vínculos) para não interferir nos passos seguintes.
+    await tb_autorizacoes.deleteMany({ userId: admin.user.id, cirurgiaId: draftRelId })
+    await tb_lancamentos.deleteMany({ userId: admin.user.id, cirurgiaId: draftRelId })
+    assert.equal((await request('DELETE', `/cirurgias/${draftRelId}`, undefined, admin.token)).status, 200)
 
     const envioIncompleto = await request(
       'PUT',
@@ -698,9 +737,22 @@ async function main(): Promise<void> {
       operador.token,
     )
     assert.equal(opmeDirect.status, 201, JSON.stringify(opmeDirect.body))
+    const cirComOpme = await request('GET', `/cirurgias/${cirOpId}`, undefined, operador.token)
+    assert.equal(cirComOpme.body.data.temOpme, true, 'Vincular item OPME deve marcar Possui OPME = Sim')
     const desligaSemLista = await request('PUT', `/cirurgias/${cirOpId}`, { temOpme: false }, operador.token)
     assert.equal(desligaSemLista.status, 400, JSON.stringify(desligaSemLista.body))
     assert.match(String(desligaSemLista.body.message), /OPME/i)
+    const desligaNull = await request('PUT', `/cirurgias/${cirOpId}`, { temOpme: false, opme: null }, operador.token)
+    assert.equal(desligaNull.status, 400, JSON.stringify(desligaNull.body))
+    const desligaString = await request('PUT', `/cirurgias/${cirOpId}`, { temOpme: false, opme: 'x' }, operador.token)
+    assert.equal(desligaString.status, 400, JSON.stringify(desligaString.body))
+    const desligaComItens = await request(
+      'PUT',
+      `/cirurgias/${cirOpId}`,
+      { temOpme: false, opme: [{ item: 'Nao pode', quantidade: 1 }] },
+      operador.token,
+    )
+    assert.equal(desligaComItens.status, 400, JSON.stringify(desligaComItens.body))
     const desligaComLista = await request(
       'PUT',
       `/cirurgias/${cirOpId}`,

@@ -394,7 +394,10 @@ export default class CirurgiaController {
     const rascunho = bool(formPatch['rascunho'] ?? body['rascunho'], false)
     // Rascunho pode ficar sem procedimento (string vazia); envio definitivo exige.
     const procedimento =
-      str(formPatch['procedimento']) || str(body['procedimento']) || str(body['tecnica']) || ''
+      str(formPatch['procedimento']) ||
+      str(body['procedimento']) ||
+      (rascunho ? '' : str(body['tecnica'])) ||
+      ''
     if (!pacienteId) return sendError(res, 400, 'Informe o paciente.')
     if (!medicoId) return sendError(res, 400, 'Informe o médico.')
     if (!rascunho && procedimento.length < 2) return sendError(res, 400, 'Informe o procedimento.')
@@ -553,9 +556,15 @@ export default class CirurgiaController {
       if (erro) return sendError(res, 400, erro)
     }
     // Não permite deixar "Possui OPME = Não" com itens OPME ainda vinculados.
-    if (patch['temOpme'] === false && body['opme'] === undefined) {
-      const opmeVinculado = await tb_opme.countDocuments({ userId, cirurgiaId })
-      if (opmeVinculado > 0) {
+    // Considera a lista enviada quando for array; qualquer outro valor (null, string…)
+    // cai na contagem do banco e não consegue burlar a regra.
+    const opmeItensEnviados = Array.isArray(body['opme']) ? parseOpme(body['opme']) : null
+    if (patch['temOpme'] === false) {
+      const quantidadeOpme =
+        opmeItensEnviados !== null
+          ? opmeItensEnviados.length
+          : await tb_opme.countDocuments({ userId, cirurgiaId })
+      if (quantidadeOpme > 0) {
         return sendError(
           res,
           400,
@@ -567,10 +576,9 @@ export default class CirurgiaController {
       .findOneAndUpdate({ id: cirurgiaId, userId }, { $set: patch }, { new: true })
       .lean()
     if (!updated) return sendError(res, 404, 'Cirurgia não encontrada.')
-    if (Array.isArray(body['opme'])) {
-      const opmeItems = parseOpme(body['opme'])
-      await sincronizarOpme(userId, cirurgiaId, opmeItems)
-      if (opmeItems.length > 0 && !updated.temOpme) {
+    if (opmeItensEnviados !== null) {
+      await sincronizarOpme(userId, cirurgiaId, opmeItensEnviados)
+      if (opmeItensEnviados.length > 0 && !updated.temOpme) {
         await tb_cirurgias.updateOne({ id: cirurgiaId, userId }, { $set: { temOpme: true } })
         updated.temOpme = true
       }

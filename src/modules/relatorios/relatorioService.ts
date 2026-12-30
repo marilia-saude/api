@@ -186,10 +186,11 @@ export async function gerarRelatorio(
   const fim = filtros.dataFim ? parseDayEnd(filtros.dataFim) : null
   const incluirFinanceiro = extra?.incluirFinanceiro !== false
 
-  const [cirurgiasAll, pacientes, medicos, autorizacoesAll, opmeAll, agendamentosAll, lancamentosAll] =
+  // Rascunhos não entram em relatórios (mesma regra do resumo de solicitações):
+  // nem a cirurgia, nem autorizações/OPME/agenda/lançamentos vinculados a ela.
+  const [cirurgiasTodos, pacientes, medicos, autorizacoesRaw, opmeRaw, agendamentosRaw, lancamentosRaw] =
     await Promise.all([
-      // Rascunhos não entram em relatórios (mesma regra do resumo de solicitações).
-      tb_cirurgias.find({ userId, rascunho: { $ne: true } }).sort({ dataPrevista: 1, createdAt: -1 }).limit(2000).lean(),
+      tb_cirurgias.find({ userId }).sort({ dataPrevista: 1, createdAt: -1 }).limit(2000).lean(),
       tb_pacientes.find({ userId }).limit(3000).lean(),
       tb_medicos.find({ userId }).limit(1000).lean(),
       tb_autorizacoes.find({ userId }).sort({ createdAt: -1 }).limit(3000).lean(),
@@ -197,6 +198,15 @@ export async function gerarRelatorio(
       tb_agendamentos.find({ userId }).sort({ data: 1 }).limit(3000).lean(),
       incluirFinanceiro ? tb_lancamentos.find({ userId }).sort({ data: -1 }).limit(3000).lean() : Promise.resolve([]),
     ])
+
+  const rascunhoIds = new Set(cirurgiasTodos.filter((c) => c.rascunho).map((c) => String(c.id)))
+  const semCirurgiaRascunho = <T extends { cirurgiaId?: string | null }>(rows: T[]): T[] =>
+    rows.filter((row) => !row.cirurgiaId || !rascunhoIds.has(String(row.cirurgiaId)))
+  const cirurgiasAll = cirurgiasTodos.filter((c) => !c.rascunho)
+  const autorizacoesAll = semCirurgiaRascunho(autorizacoesRaw)
+  const opmeAll = semCirurgiaRascunho(opmeRaw)
+  const agendamentosAll = semCirurgiaRascunho(agendamentosRaw)
+  const lancamentosAll = semCirurgiaRascunho(lancamentosRaw)
 
   const pacienteMap = new Map(pacientes.map((p) => [p.id, p]))
   const medicoMap = new Map(medicos.map((m) => [m.id, m]))
