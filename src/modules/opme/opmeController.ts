@@ -48,6 +48,7 @@ export default class OpmeController {
       userId,
       cirurgiaId,
       item,
+      descricao: str(req.body?.['descricao']) || null,
       fornecedor: str(req.body?.['fornecedor']) || null,
       quantidade: Number.isFinite(quantidade) && quantidade > 0 ? Math.floor(quantidade) : 1,
       status: 'solicitado',

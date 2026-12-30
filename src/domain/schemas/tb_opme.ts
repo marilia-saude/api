@@ -7,6 +7,7 @@ export interface IOpme {
   userId: string
   cirurgiaId: string
   item: string
+  descricao: string | null
   fornecedor: string | null
   quantidade: number
   status: 'solicitado' | 'aprovado' | 'entregue'
@@ -22,6 +23,7 @@ const tb_opme = mongoose.model<IOpme>(
       userId: { type: String, required: true, index: true },
       cirurgiaId: { type: String, required: true, index: true },
       item: { type: String, required: true, trim: true },
+      descricao: { type: String, default: null, trim: true },
       fornecedor: { type: String, default: null, trim: true },
       quantidade: { type: Number, required: true, min: 1, default: 1 },
       status: { type: String, enum: ['solicitado', 'aprovado', 'entregue'], default: 'solicitado', index: true },
