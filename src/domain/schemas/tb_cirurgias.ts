@@ -108,8 +108,8 @@ export interface ICirurgia {
   acomodacao: string | null
   classificacaoGestacional: string | null
   idadeGestacional: string | null
-  alergicoLatex: boolean
-  necessidadesEspeciais: boolean
+  alergicoLatex: boolean | null
+  necessidadesEspeciais: boolean | null
   procedimentos: ProcedimentoItem[]
   indicacaoClinica: string | null
   equipamentos: EquipamentoItem[]
@@ -129,7 +129,8 @@ const tb_cirurgias = mongoose.model<ICirurgia>(
       userId: { type: String, required: true, index: true },
       pacienteId: { type: String, required: true, index: true },
       medicoId: { type: String, required: true, index: true },
-      procedimento: { type: String, required: true, trim: true },
+      // Rascunhos podem não ter procedimento ainda (string vazia).
+      procedimento: { type: String, default: '', trim: true },
       hospital: { type: String, default: null, trim: true },
       dataPrevista: { type: Date, default: null, index: true },
       etapa: {
@@ -173,8 +174,9 @@ const tb_cirurgias = mongoose.model<ICirurgia>(
       acomodacao: { type: String, default: null, trim: true },
       classificacaoGestacional: { type: String, default: null, trim: true },
       idadeGestacional: { type: String, default: null, trim: true },
-      alergicoLatex: { type: Boolean, default: false },
-      necessidadesEspeciais: { type: Boolean, default: false },
+      // null = ainda não respondido (obrigatório apenas no envio, não no rascunho).
+      alergicoLatex: { type: Boolean, default: null },
+      necessidadesEspeciais: { type: Boolean, default: null },
       procedimentos: {
         type: [
           new Schema(

@@ -129,6 +129,8 @@ export default class RelatorioController {
     const docs = await tb_relatorios.find({ userId }).sort({ createdAt: -1 }).limit(1000).lean()
     const items = docs
       .filter((doc) => {
+        // Relatórios financeiros (inclusive legados) não aparecem para não-admin.
+        if (req.auth?.type !== 'admin' && doc.tipo === 'financeiro') return false
         if (tipo && doc.tipo !== tipo) return false
         if (medicoId && doc.medicoId !== medicoId) return false
         if (pacienteId && doc.pacienteId !== pacienteId) return false

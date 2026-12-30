@@ -162,8 +162,14 @@ function formPatchFromBody(body: Record<string, unknown>): Record<string, unknow
   for (const key of TEXT_FORM_FIELDS) {
     if (body[key] !== undefined) patch[key] = str(body[key]) || null
   }
-  if (body['alergicoLatex'] !== undefined) patch['alergicoLatex'] = bool(body['alergicoLatex'])
-  if (body['necessidadesEspeciais'] !== undefined) patch['necessidadesEspeciais'] = bool(body['necessidadesEspeciais'])
+  // Três estados: true/false = respondido; null = ainda não respondido.
+  if (body['alergicoLatex'] !== undefined) {
+    patch['alergicoLatex'] = typeof body['alergicoLatex'] === 'boolean' ? body['alergicoLatex'] : null
+  }
+  if (body['necessidadesEspeciais'] !== undefined) {
+    patch['necessidadesEspeciais'] =
+      typeof body['necessidadesEspeciais'] === 'boolean' ? body['necessidadesEspeciais'] : null
+  }
   if (body['rascunho'] !== undefined) patch['rascunho'] = bool(body['rascunho'])
   if (body['procedimentos'] !== undefined) {
     const procedimentos = parseProcedimentos(body['procedimentos'])
@@ -186,10 +192,10 @@ async function validarEnvioCompleto(
   if (!str(merged['hospital'])) return 'Informe o hospital (unidade hospitalar).'
   const paciente = await tb_pacientes.findOne({ id: pacienteId, userId }).lean()
   if (!paciente) return 'Paciente não encontrado.'
-  if (!paciente.sexo) return 'No paciente, informe o sexo.'
-  if (!paciente.dataNascimento) return 'No paciente, informe a data de nascimento.'
-  if (!paciente.convenio) return 'No paciente, informe o convênio.'
-  if (!(paciente.celular || paciente.telefone)) return 'No paciente, informe o celular.'
+  if (!paciente.sexo) return 'Informe o sexo do paciente.'
+  if (!paciente.dataNascimento) return 'Informe a data de nascimento do paciente.'
+  if (!paciente.convenio) return 'Informe o convênio do paciente.'
+  if (!(paciente.celular || paciente.telefone)) return 'Informe o celular (ou telefone) do paciente.'
   if (!merged['dataPrevista']) return 'Informe a data prevista.'
   if (!str(merged['horaPrevista'])) return 'Informe a hora prevista.'
   if (!str(merged['duracao'])) return 'Informe a duração.'
@@ -204,6 +210,11 @@ async function validarEnvioCompleto(
   if (procedimentos.length === 0) return 'Inclua ao menos um procedimento.'
   if (procedimentos.some((p) => !p.lateralidade)) return 'Informe a lateralidade de cada procedimento.'
   if (!str(merged['indicacaoClinica'])) return 'Informe a indicação clínica.'
+  if (typeof merged['alergicoLatex'] !== 'boolean') return 'Informe se o paciente é alérgico a látex.'
+  if (typeof merged['necessidadesEspeciais'] !== 'boolean') {
+    return 'Informe se o paciente tem necessidades especiais.'
+  }
+  if (typeof merged['temOpme'] !== 'boolean') return 'Informe se possui OPME.'
   return null
 }
 
@@ -282,20 +293,26 @@ export default class CirurgiaController {
   static async sugestoes(req: Request, res: Response): Promise<Response> {
     const userId = authUserId(req)
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
+    // Rascunhos não alimentam o histórico de sugestões (evita "Rascunho"/dados incompletos).
     const [cirurgias, opme, pacientes, medicos] = await Promise.all([
       tb_cirurgias
-        .find({ userId })
-        .select({ hospital: 1, procedimento: 1, tecnica: 1, regiao: 1, bloco: 1, procedimentos: 1, updatedAt: 1 })
+        .find({ userId, rascunho: { $ne: true } })
+        .select({ id: 1, hospital: 1, procedimento: 1, tecnica: 1, regiao: 1, bloco: 1, procedimentos: 1, updatedAt: 1 })
         .sort({ updatedAt: -1 })
         .limit(1000)
         .lean(),
       tb_opme
         .find({ userId })
-        .select({ item: 1, fornecedor: 1, descricao: 1, updatedAt: 1 })
+        .select({ cirurgiaId: 1, item: 1, fornecedor: 1, descricao: 1, updatedAt: 1 })
         .sort({ updatedAt: -1 })
         .limit(1000)
         .lean(),
-      tb_pacientes.find({ userId }).select({ convenio: 1, plano: 1 }).limit(1000).lean(),
+      tb_pacientes
+        .find({ userId })
+        .select({ convenio: 1, plano: 1, updatedAt: 1 })
+        .sort({ updatedAt: -1 })
+        .limit(1000)
+        .lean(),
       tb_medicos
         .find({ userId })
         .select({ id: 1, nome: 1, crm: 1, uf: 1, especialidade: 1 })
@@ -320,14 +337,16 @@ export default class CirurgiaController {
       c.procedimento,
       ...(c.procedimentos ?? []).map((p) => p.nome),
     ])
+    const cirurgiaIdsValidas = new Set(cirurgias.map((c) => String(c.id)))
+    const opmeValido = opme.filter((o) => o.cirurgiaId && cirurgiaIdsValidas.has(String(o.cirurgiaId)))
     return sendData(res, {
       hospitais: uniq(cirurgias.map((c) => c.hospital)),
-      procedimentos: uniq(procedimentos),
+      procedimentos: uniq(procedimentos).filter((p) => p.toLowerCase() !== 'rascunho'),
       tecnicas: uniq(cirurgias.map((c) => c.tecnica)),
       regioes: uniq(cirurgias.map((c) => c.regiao)),
       blocos: uniq(cirurgias.map((c) => c.bloco)),
-      materiais: uniq(opme.map((o) => o.item)),
-      fornecedores: uniq(opme.map((o) => o.fornecedor)),
+      materiais: uniq(opmeValido.map((o) => o.item)),
+      fornecedores: uniq(opmeValido.map((o) => o.fornecedor)),
       convenios: uniq(pacientes.map((p) => p.convenio)),
       planos: uniq(pacientes.map((p) => p.plano)),
       medicos: medicos.map((m) => ({
@@ -373,11 +392,12 @@ export default class CirurgiaController {
     const medicoId = str(body['medicoId'])
     const formPatch = formPatchFromBody(body)
     const rascunho = bool(formPatch['rascunho'] ?? body['rascunho'], false)
+    // Rascunho pode ficar sem procedimento (string vazia); envio definitivo exige.
     const procedimento =
-      str(formPatch['procedimento']) || str(body['procedimento']) || str(body['tecnica']) || (rascunho ? 'Rascunho' : '')
+      str(formPatch['procedimento']) || str(body['procedimento']) || str(body['tecnica']) || ''
     if (!pacienteId) return sendError(res, 400, 'Informe o paciente.')
     if (!medicoId) return sendError(res, 400, 'Informe o médico.')
-    if (procedimento.length < 2) return sendError(res, 400, 'Informe o procedimento.')
+    if (!rascunho && procedimento.length < 2) return sendError(res, 400, 'Informe o procedimento.')
     // Regra de negócio: paciente e médico precisam pertencer ao mesmo usuário.
     const [paciente, medico] = await Promise.all([
       tb_pacientes.findOne({ id: pacienteId, userId }).lean(),
@@ -419,6 +439,7 @@ export default class CirurgiaController {
       rascunho,
     }
     if (bool(body['validarCompleto']) && !rascunho) {
+      if (typeof body['temOpme'] !== 'boolean') return sendError(res, 400, 'Informe se possui OPME.')
       const erro = await validarEnvioCompleto(userId, pacienteId, payload)
       if (erro) return sendError(res, 400, erro)
     }
@@ -530,6 +551,17 @@ export default class CirurgiaController {
       const pacienteIdValidar = String(patch['pacienteId'] ?? existente.pacienteId)
       const erro = await validarEnvioCompleto(userId, pacienteIdValidar, merged)
       if (erro) return sendError(res, 400, erro)
+    }
+    // Não permite deixar "Possui OPME = Não" com itens OPME ainda vinculados.
+    if (patch['temOpme'] === false && body['opme'] === undefined) {
+      const opmeVinculado = await tb_opme.countDocuments({ userId, cirurgiaId })
+      if (opmeVinculado > 0) {
+        return sendError(
+          res,
+          400,
+          'Existem itens de OPME vinculados. Para marcar "Possui OPME" como Não, remova os itens de OPME.',
+        )
+      }
     }
     const updated = await tb_cirurgias
       .findOneAndUpdate({ id: cirurgiaId, userId }, { $set: patch }, { new: true })

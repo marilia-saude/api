@@ -201,8 +201,17 @@ async function main(): Promise<void> {
     )
     assert.equal(draft.status, 201, JSON.stringify(draft.body))
     assert.equal(draft.body.data.rascunho, true)
-    assert.equal(draft.body.data.procedimento, 'Rascunho')
+    assert.equal(draft.body.data.procedimento, '', 'Rascunho não deve gravar "Rascunho" como procedimento')
     const cirurgiaId = draft.body.data.id as string
+
+    const criarSemOpme = await request(
+      'POST',
+      '/cirurgias',
+      { pacienteId: pacienteAdmin.id, medicoId: medicoAdmin.id, procedimento: 'Teste', validarCompleto: true },
+      admin.token,
+    )
+    assert.equal(criarSemOpme.status, 400, JSON.stringify(criarSemOpme.body))
+    assert.match(String(criarSemOpme.body.message), /OPME/i)
 
     const resumoComRascunho = await request('GET', '/cirurgias/solicitacoes/resumo', undefined, admin.token)
     assert.equal(resumoComRascunho.status, 200)
@@ -211,6 +220,11 @@ async function main(): Promise<void> {
     const getDraft = await request('GET', `/cirurgias/${cirurgiaId}`, undefined, admin.token)
     assert.equal(getDraft.status, 200, JSON.stringify(getDraft.body))
     assert.equal(getDraft.body.data.rascunho, true)
+
+    // Rascunho também não entra em relatórios.
+    const relSoRascunho = await request('POST', '/relatorios/gerar', { tipo: 'cirurgias' }, admin.token)
+    assert.equal(relSoRascunho.status, 200, JSON.stringify(relSoRascunho.body))
+    assert.equal((relSoRascunho.body.data.cirurgias as unknown[]).length, 0, 'Rascunho não deve entrar em relatórios')
 
     const envioIncompleto = await request(
       'PUT',
@@ -337,6 +351,15 @@ async function main(): Promise<void> {
     assert.match(String(semProcedimentos.body.message), /procedimento/i)
     const getDepoisInvalido = await request('GET', `/cirurgias/${cirurgiaId}`, undefined, admin.token)
     assert.equal(getDepoisInvalido.body.data.procedimentos.length, 2, 'Falha de validação não deve gravar')
+
+    const semLatex = await request(
+      'PUT',
+      `/cirurgias/${cirurgiaId}`,
+      { ...formCompleto, alergicoLatex: null },
+      admin.token,
+    )
+    assert.equal(semLatex.status, 400, JSON.stringify(semLatex.body))
+    assert.match(String(semLatex.body.message), /látex/i)
     console.log('   OK: rascunho não conta no resumo, envio valida obrigatórios, campos e OPME sincronizados.')
 
     // ------------------------------------------------------------------
@@ -584,6 +607,10 @@ async function main(): Promise<void> {
     assert.equal(listRelOp.status, 200)
     const listItemOp = (listRelOp.body.data as Array<Record<string, any>>).find((r) => r.id === relOpId)
     assert.equal(listItemOp?.resumo.receitas, undefined)
+    assert.ok(
+      !(listRelOp.body.data as Array<Record<string, any>>).some((r) => r.id === legadoFinId),
+      'Relatório financeiro legado não deve aparecer na listagem de não-admin',
+    )
 
     const opcoesAdmin = await request('GET', '/relatorios/opcoes', undefined, admin.token)
     assert.ok((opcoesAdmin.body.data.tipos as string[]).includes('financeiro'))
@@ -638,7 +665,32 @@ async function main(): Promise<void> {
     assert.equal(uploadCirInvalida.status, 400, JSON.stringify(uploadCirInvalida.body))
     assert.match(String(uploadCirInvalida.body.message), /Cirurgia não encontrada/)
 
-    // OPME da cirurgia do operador é removida junto com a cirurgia.
+    // Upload real na Bunny vinculado à cirurgia (se configurada) e exclusão limpando o objeto.
+    const uploadReal = await request(
+      'POST',
+      '/arquivos',
+      {
+        nomeOriginal: 'guia-real.pdf',
+        contentType: 'application/pdf',
+        base64: Buffer.from('%PDF-1.4 teste lote30').toString('base64'),
+        tipo: 'GUIA DE AUTORIZAÇÃO',
+        medicoId: medicoOperador.id,
+        pacienteId: pacienteOperador.id,
+        cirurgiaId: cirOpId,
+      },
+      operador.token,
+    )
+    assert.equal(uploadReal.status, 201, JSON.stringify(uploadReal.body))
+    const uploadRealId = uploadReal.body.data.id as string
+    const docsAposUpload = await request('GET', `/arquivos${qs({ cirurgiaId: cirOpId, ambiente: '*' })}`, undefined, operador.token)
+    assert.ok(
+      (docsAposUpload.body.data as Array<Record<string, any>>).some((d) => d.id === uploadRealId && d.cirurgiaId === cirOpId),
+      'Upload real deve aparecer na listagem da cirurgia',
+    )
+    const delReal = await request('DELETE', `/arquivos/${uploadRealId}`, undefined, operador.token)
+    assert.equal(delReal.status, 200, JSON.stringify(delReal.body))
+
+    // OPME: não deixa "Possui OPME = Não" com itens vinculados; com lista vazia, remove.
     const opmeDirect = await request(
       'POST',
       '/opme',
@@ -646,6 +698,27 @@ async function main(): Promise<void> {
       operador.token,
     )
     assert.equal(opmeDirect.status, 201, JSON.stringify(opmeDirect.body))
+    const desligaSemLista = await request('PUT', `/cirurgias/${cirOpId}`, { temOpme: false }, operador.token)
+    assert.equal(desligaSemLista.status, 400, JSON.stringify(desligaSemLista.body))
+    assert.match(String(desligaSemLista.body.message), /OPME/i)
+    const desligaComLista = await request(
+      'PUT',
+      `/cirurgias/${cirOpId}`,
+      { temOpme: false, opme: [] },
+      operador.token,
+    )
+    assert.equal(desligaComLista.status, 200, JSON.stringify(desligaComLista.body))
+    const opmeZerado = await request('GET', `/opme${qs({ cirurgiaId: cirOpId })}`, undefined, operador.token)
+    assert.equal((opmeZerado.body.data as unknown[]).length, 0)
+
+    // OPME da cirurgia do operador é removida junto com a cirurgia.
+    const opmeAntesDel = await request(
+      'POST',
+      '/opme',
+      { cirurgiaId: cirOpId, item: 'Material avulso 2', descricao: 'Desc', quantidade: 1, fornecedor: 'F' },
+      operador.token,
+    )
+    assert.equal(opmeAntesDel.status, 201, JSON.stringify(opmeAntesDel.body))
     const delCirOp = await request('DELETE', `/cirurgias/${cirOpId}`, undefined, operador.token)
     assert.equal(delCirOp.status, 200, JSON.stringify(delCirOp.body))
     const opmeDepois = await request('GET', `/opme${qs({ cirurgiaId: cirOpId })}`, undefined, operador.token)

@@ -188,7 +188,8 @@ export async function gerarRelatorio(
 
   const [cirurgiasAll, pacientes, medicos, autorizacoesAll, opmeAll, agendamentosAll, lancamentosAll] =
     await Promise.all([
-      tb_cirurgias.find({ userId }).sort({ dataPrevista: 1, createdAt: -1 }).limit(2000).lean(),
+      // Rascunhos não entram em relatórios (mesma regra do resumo de solicitações).
+      tb_cirurgias.find({ userId, rascunho: { $ne: true } }).sort({ dataPrevista: 1, createdAt: -1 }).limit(2000).lean(),
       tb_pacientes.find({ userId }).limit(3000).lean(),
       tb_medicos.find({ userId }).limit(1000).lean(),
       tb_autorizacoes.find({ userId }).sort({ createdAt: -1 }).limit(3000).lean(),
