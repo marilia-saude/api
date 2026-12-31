@@ -537,6 +537,12 @@ export default class CirurgiaController {
     const body = (req.body ?? {}) as Record<string, unknown>
     const pacienteId = str(body['pacienteId'])
     const formPatch = formPatchFromBody(body)
+    const solicitanteMedico = ehMedico(req)
+    if (solicitanteMedico) {
+      // Liminar/Parcial são campos administrativos: o médico não os define.
+      delete formPatch['liminar']
+      delete formPatch['parcial']
+    }
     const rascunho = bool(formPatch['rascunho'] ?? body['rascunho'], false)
 
     if (!pacienteId) return sendError(res, 400, 'Informe o paciente.')
@@ -562,11 +568,18 @@ export default class CirurgiaController {
       if (bloqueio) return sendError(res, 409, bloqueio, { code: 'AGENDA_BLOQUEADA' })
     }
     const solicitacaoRaw = str(body['solicitacao'])
-    const solicitacao: SolicitacaoStatus = SOLICITACAO_STATUS.includes(solicitacaoRaw as SolicitacaoStatus)
-      ? (solicitacaoRaw as SolicitacaoStatus)
-      : 'pendente'
+    const solicitacao: SolicitacaoStatus =
+      solicitanteMedico
+        ? 'pendente'
+        : SOLICITACAO_STATUS.includes(solicitacaoRaw as SolicitacaoStatus)
+          ? (solicitacaoRaw as SolicitacaoStatus)
+          : 'pendente'
 
-    const prazosRes = resolverPrazos(null, body, rascunho)
+    const prazosRes = resolverPrazos(
+      null,
+      solicitanteMedico ? { rascunho: body['rascunho'] } : body,
+      rascunho,
+    )
     if (!prazosRes.ok) return sendError(res, 400, prazosRes.message)
 
     const payload: Record<string, unknown> = {
@@ -581,12 +594,13 @@ export default class CirurgiaController {
       solicitacao,
       tipo: str(body['tipo']) === 'urgencia' ? 'urgencia' : 'eletiva',
       cobranca: 'pendente',
-      guia: str(body['guia']) || null,
-      validadeAut: parseDate(body['validadeAut']),
-      envio,
+      // Campos administrativos: médico sempre cria como pendente e sem guia/validade/envio.
+      guia: solicitanteMedico ? null : str(body['guia']) || null,
+      validadeAut: solicitanteMedico ? null : parseDate(body['validadeAut']),
+      envio: solicitanteMedico ? null : envio,
       repasse: podeVerFinanceiro(req) ? str(body['repasse']) || null : null,
       observacoes: str(body['observacoes']) || null,
-      temOpme: bool(body['temOpme']),
+      temOpme: solicitanteMedico ? false : bool(body['temOpme']),
       ...formPatch,
       rascunho,
       ...prazosRes.prazos,
@@ -711,14 +725,33 @@ export default class CirurgiaController {
     if (!medicoUsuario && body['validadeAut'] !== undefined) {
       patch['validadeAut'] = parseDate(body['validadeAut'])
     }
-    Object.assign(patch, formPatchFromBody(body))
+    const formPatch = formPatchFromBody(body)
+    if (medicoUsuario) {
+      // Campos administrativos não são editáveis pelo médico (nem por payload manual).
+      delete formPatch['liminar']
+      delete formPatch['parcial']
+    }
+    Object.assign(patch, formPatch)
 
     // Datas de envio/vencimentos (regra de negócio centralizada).
+    // Para o médico, valores manuais de datas/vencimentos enviados no body são ignorados;
+    // apenas o preenchimento automático (ex.: sair de rascunho) é calculado.
     const rascunhoFinal =
       patch['rascunho'] !== undefined ? Boolean(patch['rascunho']) : Boolean(existente.rascunho)
-    const prazosRes = resolverPrazos(existente as unknown as Record<string, unknown>, body, rascunhoFinal)
+    const prazosBody = medicoUsuario ? { rascunho: body['rascunho'] } : body
+    const prazosRes = resolverPrazos(existente as unknown as Record<string, unknown>, prazosBody, rascunhoFinal)
     if (!prazosRes.ok) return sendError(res, 400, prazosRes.message)
-    Object.assign(patch, prazosRes.prazos)
+    if (medicoUsuario) {
+      // Só completa datas que ainda não existem; nunca sobrescreve datas já gravadas.
+      const existingAny = existente as unknown as Record<string, unknown>
+      const prazos: Record<string, unknown> = {}
+      if (!existingAny['dataEntrada']) prazos['dataEntrada'] = prazosRes.prazos.dataEntrada
+      if (!existingAny['vencimentoHospital']) prazos['vencimentoHospital'] = prazosRes.prazos.vencimentoHospital
+      if (!existingAny['vencimentoConvenio']) prazos['vencimentoConvenio'] = prazosRes.prazos.vencimentoConvenio
+      Object.assign(patch, prazos)
+    } else {
+      Object.assign(patch, prazosRes.prazos)
+    }
 
     if (bool(body['validarCompleto']) && patch['rascunho'] !== true) {
       const merged = { ...(existente as unknown as Record<string, unknown>), ...patch }

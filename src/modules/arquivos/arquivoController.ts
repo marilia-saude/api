@@ -7,7 +7,7 @@ import tb_pacientes from '../../domain/schemas/tb_pacientes.ts'
 import tb_cirurgias from '../../domain/schemas/tb_cirurgias.ts'
 import { env } from '../../config/env.ts'
 import { authMedicoId, authUserId, optStr, sendData, sendError, str } from '../../helpers/http.ts'
-import { filtroEscopoMedico } from '../../helpers/escopo.ts'
+import { cirurgiasDoEscopo, filtroEscopoMedico, pacientesDoMedico } from '../../helpers/escopo.ts'
 import {
   buildBunnyCdnUrl,
   buildBunnyStorageUrl,
@@ -217,11 +217,29 @@ async function validateDoctorPatient(
   return null
 }
 
-/** Filtro de escopo do médico aplicável a arquivos. */
-function escopoArquivo(req: Request): Record<string, unknown> {
+/**
+ * Filtro de escopo do médico aplicável a arquivos: enxerga somente anexos
+ * vinculados às próprias cirurgias (ou, sem cirurgia, de pacientes do escopo).
+ * O critério é cirurgia/paciente — não confia no campo medicoId do arquivo.
+ */
+async function escopoArquivo(req: Request): Promise<Record<string, unknown>> {
   const medicoId = authMedicoId(req)
-  if (medicoId !== null) return { medicoId }
-  return {}
+  if (medicoId === null) return {}
+  const [cirurgiaIds, pacienteIds] = await Promise.all([
+    cirurgiasDoEscopo(req, tb_cirurgias),
+    pacientesDoMedico(req, tb_cirurgias),
+  ])
+  return {
+    $or: [
+      { cirurgiaId: { $in: cirurgiaIds ?? [] } },
+      {
+        $and: [
+          { $or: [{ cirurgiaId: null }, { cirurgiaId: { $exists: false } }, { cirurgiaId: '' }] },
+          { pacienteId: { $in: pacienteIds ?? [] } },
+        ],
+      },
+    ],
+  }
 }
 
 function readOptionalText(
@@ -254,7 +272,6 @@ export default class ArquivoController {
 
     const conditions: Array<Record<string, unknown>> = [{ userId }]
     const escopoMedicoId = authMedicoId(req)
-    if (escopoMedicoId !== null) conditions.push({ medicoId: escopoMedicoId })
 
     const ambienteRaw = str(req.query['ambiente'])
     if (ambienteRaw !== '*') {
@@ -331,9 +348,10 @@ export default class ArquivoController {
     }
     if (Object.keys(dataRange).length > 0) conditions.push({ data: dataRange })
 
+    if (escopoMedicoId !== null) conditions.push(await escopoArquivo(req))
     const filter = conditions.length === 1 ? conditions[0] : { $and: conditions }
     const limitRaw = Number(str(req.query['limit']))
-    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(Math.floor(limitRaw), 500) : 100
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(Math.floor(limitRaw), 5000) : 100
     const pageRaw = Number(str(req.query['page']))
     const page = Number.isFinite(pageRaw) && pageRaw > 0 ? Math.floor(pageRaw) : 1
 
@@ -355,7 +373,7 @@ export default class ArquivoController {
     const userId = authUserId(req)
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
     const id = str(req.params['id'])
-    const arquivo = await tb_arquivos.findOne({ id, userId, ...escopoArquivo(req) }).lean()
+    const arquivo = await tb_arquivos.findOne({ id, userId, ...(await escopoArquivo(req)) }).lean()
     if (!arquivo) return sendError(res, 404, 'Arquivo não encontrado.')
     return sendData(res, arquivo)
   }
@@ -488,7 +506,7 @@ export default class ArquivoController {
     const userId = authUserId(req)
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
     const id = str(req.params['id'])
-    const arquivo = await tb_arquivos.findOne({ id, userId, ...escopoArquivo(req) }).lean()
+    const arquivo = await tb_arquivos.findOne({ id, userId, ...(await escopoArquivo(req)) }).lean()
     if (!arquivo) return sendError(res, 404, 'Arquivo não encontrado.')
 
     try {
@@ -530,7 +548,7 @@ export default class ArquivoController {
     const userId = authUserId(req)
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
     const id = str(req.params['id'])
-    const arquivo = await tb_arquivos.findOne({ id, userId, ...escopoArquivo(req) }).lean()
+    const arquivo = await tb_arquivos.findOne({ id, userId, ...(await escopoArquivo(req)) }).lean()
     if (!arquivo) return sendError(res, 404, 'Arquivo não encontrado.')
 
     const body = bodyOf(req)
@@ -658,7 +676,7 @@ export default class ArquivoController {
         }
         const updated = await tb_arquivos
           .findOneAndUpdate(
-            { id, userId, ...escopoArquivo(req) },
+            { id, userId, ...(await escopoArquivo(req)) },
             {
               $set: {
                 ...patch,
@@ -685,7 +703,7 @@ export default class ArquivoController {
       if (arquivo.storage === 'local') {
         const updated = await tb_arquivos
           .findOneAndUpdate(
-            { id, userId, ...escopoArquivo(req) },
+            { id, userId, ...(await escopoArquivo(req)) },
             { $set: { ...patch, contentType: contentTypeFinal, extensao } },
             { returnDocument: 'after' },
           )
@@ -704,7 +722,7 @@ export default class ArquivoController {
         }
         const updated = await tb_arquivos
           .findOneAndUpdate(
-            { id, userId, ...escopoArquivo(req) },
+            { id, userId, ...(await escopoArquivo(req)) },
             {
               $set: {
                 ...patch,
@@ -726,7 +744,7 @@ export default class ArquivoController {
       if (Object.keys(patch).length === 0) return sendData(res, arquivo)
 
       const updated = await tb_arquivos
-        .findOneAndUpdate({ id, userId, ...escopoArquivo(req) }, { $set: patch }, { returnDocument: 'after' })
+        .findOneAndUpdate({ id, userId, ...(await escopoArquivo(req)) }, { $set: patch }, { returnDocument: 'after' })
         .lean()
       if (!updated) return sendError(res, 404, 'Arquivo não encontrado.')
       return sendData(res, updated)
@@ -741,7 +759,7 @@ export default class ArquivoController {
     const userId = authUserId(req)
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
     const id = str(req.params['id'])
-    const arquivo = await tb_arquivos.findOne({ id, userId, ...escopoArquivo(req) }).lean()
+    const arquivo = await tb_arquivos.findOne({ id, userId, ...(await escopoArquivo(req)) }).lean()
     if (!arquivo) return sendError(res, 404, 'Arquivo não encontrado.')
 
     if (arquivo.storage === 'local') {
@@ -756,7 +774,7 @@ export default class ArquivoController {
       }
     }
 
-    await tb_arquivos.deleteOne({ id, userId, ...escopoArquivo(req) })
+    await tb_arquivos.deleteOne({ id, userId, ...(await escopoArquivo(req)) })
     return sendData(res, {
       message: 'Arquivo excluído.',
       id: arquivo.id,

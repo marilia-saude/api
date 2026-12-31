@@ -541,6 +541,30 @@ async function main(): Promise<void> {
     )
     const anexoId = uploadSemMedico.body.data.id as string
     assert.ok(!uploadSemMedico.body.data.medicoId, 'anexo sem médico fica com médico vazio')
+    // Nome no storage é alfanumérico aleatório (16 chars + extensão); nome original só nos metadados.
+    const basePath = String(uploadSemMedico.body.data.path).split('/').pop() ?? ''
+    assert.match(basePath, /^[A-Za-z0-9]{16}\.pdf$/, `nome do objeto deveria ser aleatório: ${basePath}`)
+    assert.ok(!String(uploadSemMedico.body.data.path).includes('teste-sem-medico'))
+    assert.ok(!String(uploadSemMedico.body.data.cdnUrl).includes('teste-sem-medico'))
+    assert.equal(uploadSemMedico.body.data.nomeOriginal, 'teste-sem-medico.pdf')
+    // Mesmo nome original enviado de novo gera outro id/caminho (sem duplicidade/colisão).
+    const uploadMesmoNome = await request(
+      'POST',
+      '/arquivos',
+      {
+        base64: Buffer.from('%PDF-1.4 segundo arquivo').toString('base64'),
+        nomeOriginal: 'teste-sem-medico.pdf',
+        tipo: 'EXAME',
+        pacienteId: pacienteMinId,
+        cirurgiaId: cirurgiaMin.body.data.id,
+      },
+      adminToken,
+    )
+    assert.equal(uploadMesmoNome.status, 201, JSON.stringify(uploadMesmoNome.body))
+    assert.notEqual(uploadMesmoNome.body.data.id, anexoId)
+    assert.notEqual(uploadMesmoNome.body.data.path, uploadSemMedico.body.data.path)
+    const segundoId = uploadMesmoNome.body.data.id as string
+    assert.equal((await request('DELETE', `/arquivos/${segundoId}`, undefined, adminToken)).status, 200)
     // Exibição/listagem: aparece na cirurgia e no tenant; não aparece para outro tenant.
     const listaAnexo = await request('GET', `/arquivos${qs({ cirurgiaId: cirurgiaMin.body.data.id })}`, undefined, adminToken)
     assert.equal(listaAnexo.status, 200, JSON.stringify(listaAnexo.body))
@@ -876,16 +900,118 @@ async function main(): Promise<void> {
     assert.equal((await request('PATCH', `/cirurgias/${cirurgiaBId}/solicitacao`, { solicitacao: 'em_analise' }, medicoToken)).status, 403)
     assert.equal((await request('DELETE', `/cirurgias/${cirurgiaAId}`, undefined, medicoToken)).status, 403)
 
-    // Edição da própria cirurgia: médico não troca o médico responsável.
+    // Edição da própria cirurgia: médico não troca o médico responsável nem campos administrativos.
+    const cirurgiaAAntes = await request('GET', `/cirurgias/${cirurgiaAId}`, undefined, adminToken)
+    const antes = cirurgiaAAntes.body.data as Record<string, any>
     const editPropria = await request(
       'PUT',
       `/cirurgias/${cirurgiaAId}`,
-      { hospital: 'Hospital A Atualizado', medicoId: medicoBId },
+      {
+        hospital: 'Hospital A Atualizado',
+        medicoId: medicoBId,
+        liminar: !antes.liminar,
+        parcial: !antes.parcial,
+        dataEntrada: '2020-01-01',
+        vencimentoHospital: '2020-01-02',
+        vencimentoConvenio: '2020-01-03',
+        solicitacao: 'faturada',
+        status: 'cancelada',
+        cobranca: 'paga',
+        guia: 'GUIA-HACK',
+        validadeAut: '2020-01-05',
+        envio: 'email',
+        tipo: 'urgencia',
+      },
       medicoToken,
     )
     assert.equal(editPropria.status, 200, JSON.stringify(editPropria.body))
     assert.equal(editPropria.body.data.hospital, 'Hospital A Atualizado')
     assert.equal(editPropria.body.data.medicoId, medicoAId, 'médico não pode passar a cirurgia para outro')
+    assert.equal(editPropria.body.data.liminar, antes.liminar, 'médico não altera liminar')
+    assert.equal(editPropria.body.data.parcial, antes.parcial, 'médico não altera parcial')
+    assert.equal(editPropria.body.data.dataEntrada, antes.dataEntrada, 'médico não altera data de envio')
+    assert.equal(editPropria.body.data.vencimentoHospital, antes.vencimentoHospital, 'médico não altera vencimento hospital')
+    assert.equal(editPropria.body.data.vencimentoConvenio, antes.vencimentoConvenio, 'médico não altera vencimento convênio')
+    assert.equal(editPropria.body.data.solicitacao, antes.solicitacao, 'médico não altera status da solicitação')
+    assert.equal(editPropria.body.data.status, antes.status, 'médico não altera status')
+    assert.equal(editPropria.body.data.guia, antes.guia, 'médico não altera guia')
+    assert.equal(editPropria.body.data.envio, antes.envio, 'médico não altera envio')
+
+    // Criação pelo médico ignora campos administrativos enviados no body.
+    const cirMedAdmin = await request(
+      'POST',
+      '/cirurgias',
+      {
+        pacienteId: pacienteAId,
+        hospital: 'Hospital A',
+        procedimento: 'Tentativa admin 31',
+        liminar: true,
+        parcial: true,
+        solicitacao: 'faturada',
+        guia: 'GUIA-HACK',
+        validadeAut: '2020-01-05',
+        envio: 'email',
+        dataEntrada: '2020-01-01',
+        vencimentoHospital: '2020-01-02',
+        temOpme: true,
+        tipo: 'urgencia',
+      },
+      medicoToken,
+    )
+    assert.equal(cirMedAdmin.status, 201, JSON.stringify(cirMedAdmin.body))
+    assert.equal(cirMedAdmin.body.data.liminar, false, 'médico não cria com liminar')
+    assert.equal(cirMedAdmin.body.data.parcial, false, 'médico não cria com parcial')
+    assert.equal(cirMedAdmin.body.data.solicitacao, 'pendente')
+    assert.equal(cirMedAdmin.body.data.guia, null)
+    assert.equal(cirMedAdmin.body.data.envio, null)
+    assert.equal(cirMedAdmin.body.data.temOpme, false)
+    assert.notEqual(cirMedAdmin.body.data.dataEntrada, '2020-01-01', 'data de envio manual do médico é ignorada')
+    assert.notEqual(cirMedAdmin.body.data.vencimentoHospital, '2020-01-02')
+
+    // Escopo de arquivos do médico: vê anexo de cirurgia própria mesmo sem medicoId no arquivo;
+    // não vê/baixa arquivo com medicoId dele mas vinculado a cirurgia de outro médico.
+    const arqSemMedicoProprio = await request(
+      'POST',
+      '/arquivos',
+      {
+        base64: Buffer.from('%PDF-1.4 anexo da cirurgia A').toString('base64'),
+        nomeOriginal: 'scope-proprio.pdf',
+        tipo: 'EXAME',
+        pacienteId: pacienteAId,
+        cirurgiaId: cirurgiaAId,
+      },
+      adminToken,
+    )
+    assert.equal(arqSemMedicoProprio.status, 201, JSON.stringify(arqSemMedicoProprio.body))
+    const arqIdProprio = arqSemMedicoProprio.body.data.id as string
+    assert.equal(arqSemMedicoProprio.body.data.medicoId, '')
+    const arqArmadilha = await request(
+      'POST',
+      '/arquivos',
+      {
+        base64: Buffer.from('%PDF-1.4 anexo de outra cirurgia').toString('base64'),
+        nomeOriginal: 'scope-armadilha.pdf',
+        tipo: 'EXAME',
+        medicoId: medicoAId,
+        pacienteId: pacienteBId,
+        cirurgiaId: cirurgiaBId,
+      },
+      adminToken,
+    )
+    assert.equal(arqArmadilha.status, 201, JSON.stringify(arqArmadilha.body))
+    const arqIdArmadilha = arqArmadilha.body.data.id as string
+    const arqsMed = await request('GET', `/arquivos${qs({ cirurgiaId: cirurgiaAId })}`, undefined, medicoToken)
+    assert.equal(arqsMed.status, 200, JSON.stringify(arqsMed.body))
+    assert.ok((arqsMed.body.data as Array<Record<string, any>>).some((a) => a.id === arqIdProprio), 'médico vê anexo da própria cirurgia')
+    assert.ok(!(arqsMed.body.data as Array<Record<string, any>>).some((a) => a.id === arqIdArmadilha))
+    assert.equal((await request('GET', `/arquivos/${arqIdProprio}`, undefined, medicoToken)).status, 200)
+    const dlProprio = await fetch(`${baseUrl}/arquivos/${arqIdProprio}/download?inline=1`, {
+      headers: { Authorization: `Bearer ${medicoToken}` },
+    })
+    assert.equal(dlProprio.status, 200)
+    assert.equal(Buffer.from(await dlProprio.arrayBuffer()).toString('utf8'), '%PDF-1.4 anexo da cirurgia A')
+    assert.equal((await request('GET', `/arquivos/${arqIdArmadilha}`, undefined, medicoToken)).status, 404)
+    assert.equal((await request('GET', `/arquivos/${arqIdArmadilha}/download`, undefined, medicoToken)).status, 404)
 
     // Criação: médico sempre vincula a si e só usa paciente do seu escopo.
     const cirMedNova = await request(
