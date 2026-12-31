@@ -11,7 +11,7 @@
  * normalizado, formulário com obrigatórios reduzidos e isolamento por tenant.
  */
 import assert from 'node:assert/strict'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
 import bcrypt from 'bcrypt'
@@ -143,47 +143,15 @@ async function main(): Promise<void> {
       return user
     }
 
-    const forceCode = async (email: string, code: string) => {
-      const user = await tb_users.findOne({ email }).lean()
-      assert.ok(user, `usuário ${email} deve existir`)
-      await tb_users.updateOne(
-        { id: user.id },
-        {
-          $set: {
-            twoFactorCodeHash: createHash('sha256').update(`${user.id}:${code}`).digest('hex'),
-            twoFactorExpiresAt: new Date(Date.now() + 10 * 60 * 1000),
-            twoFactorAttempts: 0,
-          },
-        },
-      )
-    }
-
-    /** Etapa 1 do login: valida credenciais, exige 2FA e devolve o código de teste. */
-    const loginStep1 = async (email: string, deviceId: string, deviceName = 'Máquina de teste') => {
-      const res = await request('POST', '/auth/login', { email, password: LOGIN_PASSWORD, deviceId, deviceName })
-      assert.equal(res.status, 200, JSON.stringify(res.body))
-      assert.equal(res.body.data.requires2fa, true, 'login deve exigir 2FA')
-      assert.equal(res.body.data.token, undefined, 'login etapa 1 não pode emitir JWT')
-      let code = res.body.data.devCode
-      if (typeof code !== 'string' || !/^\d{6}$/.test(code)) {
-        // Ambiente com provedor de e-mail configurado: injeta um código conhecido.
-        code = '246810'
-        await forceCode(email, code)
-      }
-      return { code: code as string, res }
-    }
-
-    const login2fa = async (email: string, deviceId: string, deviceName = 'Máquina de teste', codeOverride?: string) => {
-      const step1 = await loginStep1(email, deviceId, deviceName)
-      const code = codeOverride ?? step1.code
-      return request('POST', '/auth/login/2fa', { email, code, deviceId, deviceName })
-    }
+    /** Login direto (sem código por e-mail): dispositivo autorizado recebe JWT; novo fica pendente. */
+    const doLogin = (email: string, deviceId: string, deviceName = 'Máquina de teste') =>
+      request('POST', '/auth/login', { email, password: LOGIN_PASSWORD, deviceId, deviceName })
 
     // ------------------------------------------------------------------
-    console.log('1) 2FA + dispositivos autorizados (admin bootstrap, usuário pendente/revogado)...')
+    console.log('1) Login direto (sem 2FA por e-mail) + dispositivos autorizados (admin bootstrap, usuário pendente/revogado)...')
     const admin = await makeAdmin('admin')
     const adminDevice = `dev-admin-${stamp}`
-    const adminLogin = await login2fa(admin.email, adminDevice, 'Computador do escritório')
+    const adminLogin = await doLogin(admin.email, adminDevice, 'Computador do escritório')
     assert.equal(adminLogin.status, 200, JSON.stringify(adminLogin.body))
     const adminToken = adminLogin.body.data.token as string
     assert.ok(adminToken)
@@ -198,29 +166,27 @@ async function main(): Promise<void> {
     assert.equal(semDid.status, 401)
     assert.equal(semDid.body.code, 'SESSION_DEVICE_REQUIRED')
 
-    // Código errado é recusado e não emite token.
-    const stepAdmin = await loginStep1(admin.email, adminDevice)
-    const wrongCode = stepAdmin.code === '000000' ? '111111' : '000000'
-    const bad = await request('POST', '/auth/login/2fa', {
+    // Login inválido e rota antiga de código removida.
+    const badPass = await request('POST', '/auth/login', {
       email: admin.email,
-      code: wrongCode,
-      deviceId: adminDevice,
-      deviceName: 'Computador do escritório',
-    })
-    assert.equal(bad.status, 400, JSON.stringify(bad.body))
-    assert.equal(bad.body.code, 'TWO_FACTOR_INVALID')
-    assert.equal(bad.body.token, undefined)
-
-    // Código expirado é limpo e recusado com mensagem amigável.
-    await tb_users.updateOne({ id: admin.id }, { $set: { twoFactorExpiresAt: new Date(Date.now() - 1000) } })
-    const expired = await request('POST', '/auth/login/2fa', {
-      email: admin.email,
-      code: stepAdmin.code,
+      password: 'senha-errada',
       deviceId: adminDevice,
     })
-    assert.equal(expired.status, 400, JSON.stringify(expired.body))
-    assert.equal(expired.body.code, 'TWO_FACTOR_INVALID')
-    assert.equal((await tb_users.findOne({ id: admin.id }).lean())?.twoFactorCodeHash, null)
+    assert.equal(badPass.status, 401, JSON.stringify(badPass.body))
+    const unknownEmail = await request('POST', '/auth/login', {
+      email: `nao-existe.${stamp}@example.com`,
+      password: LOGIN_PASSWORD,
+      deviceId: adminDevice,
+    })
+    assert.equal(unknownEmail.status, 401, JSON.stringify(unknownEmail.body))
+    const rotaAntiga = await request('POST', '/auth/login/2fa', {
+      email: admin.email,
+      code: '123456',
+      deviceId: adminDevice,
+    })
+    assert.equal(rotaAntiga.status, 404, 'a etapa de código por e-mail deve ter sido removida')
+    const adminDb = await tb_users.findOne({ id: admin.id }).select({ twoFactorCodeHash: 1 }).lean()
+    assert.equal(adminDb?.twoFactorCodeHash ?? null, null, 'login não pode mais gerar código de verificação')
 
     // Admin cria o operador (tenant = admin) e o médico vinculado.
     const createdOperador = await request(
@@ -245,7 +211,7 @@ async function main(): Promise<void> {
 
     // Operador tenta entrar em máquina nova: código válido, mas dispositivo pendente.
     const opDevice = `dev-op-${stamp}`
-    const opPending = await login2fa(emailOf('operador'), opDevice, 'Máquina do operador')
+    const opPending = await doLogin(emailOf('operador'), opDevice, 'Máquina do operador')
     assert.equal(opPending.status, 403, JSON.stringify(opPending.body))
     assert.equal(opPending.body.code, 'DEVICE_PENDING')
     assert.equal(opPending.body.deviceId, opDevice)
@@ -259,7 +225,7 @@ async function main(): Promise<void> {
     assert.equal(authorize.status, 200, JSON.stringify(authorize.body))
     assert.equal(authorize.body.data.status, 'authorized')
 
-    const opLogin = await login2fa(emailOf('operador'), opDevice, 'Máquina do operador')
+    const opLogin = await doLogin(emailOf('operador'), opDevice, 'Máquina do operador')
     assert.equal(opLogin.status, 200, JSON.stringify(opLogin.body))
     const operadorToken = opLogin.body.data.token as string
     assert.equal(opLogin.body.data.user.type, 'user')
@@ -271,13 +237,13 @@ async function main(): Promise<void> {
     const afterRevoke = await request('GET', '/users/me', undefined, operadorToken)
     assert.equal(afterRevoke.status, 401)
     assert.equal(afterRevoke.body.code, 'DEVICE_REVOKED')
-    const loginRevoked = await login2fa(emailOf('operador'), opDevice, 'Máquina do operador')
+    const loginRevoked = await doLogin(emailOf('operador'), opDevice, 'Máquina do operador')
     assert.equal(loginRevoked.status, 403, JSON.stringify(loginRevoked.body))
     assert.equal(loginRevoked.body.code, 'DEVICE_REVOKED')
 
     // Reautorizar volta a permitir o login.
     await request('PATCH', `/users/${operador.id}/devices/${opDevice}`, { status: 'authorized' }, adminToken)
-    const opLogin2 = await login2fa(emailOf('operador'), opDevice, 'Máquina do operador')
+    const opLogin2 = await doLogin(emailOf('operador'), opDevice, 'Máquina do operador')
     assert.equal(opLogin2.status, 200, JSON.stringify(opLogin2.body))
     const operadorToken2 = opLogin2.body.data.token as string
     assert.equal((await request('GET', '/users/me', undefined, operadorToken2)).status, 200)
@@ -309,7 +275,7 @@ async function main(): Promise<void> {
     // Admin do escritório não pode excluir o computador onde está logado.
     const selfRevoke = await request('PATCH', `/users/${admin.id}/devices/${adminDevice}`, { status: 'revoked' }, adminToken)
     assert.equal(selfRevoke.status, 400, JSON.stringify(selfRevoke.body))
-    console.log('   OK: 2FA obrigatório, dispositivo pendente/autorizado/revogado e admin bootstrap.')
+    console.log('   OK: login direto sem código por e-mail; dispositivo pendente/autorizado/revogado e admin bootstrap.')
 
     // ------------------------------------------------------------------
     console.log('2) Usuários: tipo médico, vínculo 1:1 e isolamento por tenant...')
@@ -371,7 +337,7 @@ async function main(): Promise<void> {
     // Segundo administrador (outro tenant) não enxerga os dados do primeiro.
     const admin2 = await makeAdmin('admin2')
     const admin2Device = `dev-admin2-${stamp}`
-    const admin2Login = await login2fa(admin2.email, admin2Device, 'Outro escritório')
+    const admin2Login = await doLogin(admin2.email, admin2Device, 'Outro escritório')
     assert.equal(admin2Login.status, 200, JSON.stringify(admin2Login.body))
     const admin2RealToken = admin2Login.body.data.token as string
 
@@ -766,11 +732,11 @@ async function main(): Promise<void> {
 
     // Login real do usuário médico: máquina pendente até o admin autorizar.
     const medicoDevice = `dev-medico-${stamp}`
-    const medPending = await login2fa(medicoUserEmail, medicoDevice, 'Consultório do médico')
+    const medPending = await doLogin(medicoUserEmail, medicoDevice, 'Consultório do médico')
     assert.equal(medPending.status, 403, JSON.stringify(medPending.body))
     assert.equal(medPending.body.code, 'DEVICE_PENDING')
     await request('PATCH', `/users/${medicoUser.id}/devices/${medicoDevice}`, { status: 'authorized' }, adminToken)
-    const medLogin = await login2fa(medicoUserEmail, medicoDevice, 'Consultório do médico')
+    const medLogin = await doLogin(medicoUserEmail, medicoDevice, 'Consultório do médico')
     assert.equal(medLogin.status, 200, JSON.stringify(medLogin.body))
     const medicoToken = medLogin.body.data.token as string
     assert.equal(medLogin.body.data.user.type, 'medico')
