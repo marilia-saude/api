@@ -530,6 +530,7 @@ async function main(): Promise<void> {
         nomeOriginal: 'teste-sem-medico.pdf',
         tipo: 'EXAME',
         pacienteId: pacienteMinId,
+        cirurgiaId: cirurgiaMin.body.data.id,
       },
       adminToken,
     )
@@ -538,14 +539,62 @@ async function main(): Promise<void> {
       201,
       `upload de PDF sem médico deveria funcionar: ${uploadSemMedico.status} ${JSON.stringify(uploadSemMedico.body)}`,
     )
+    const anexoId = uploadSemMedico.body.data.id as string
     assert.ok(!uploadSemMedico.body.data.medicoId, 'anexo sem médico fica com médico vazio')
-    const downloadSemMedico = await fetch(`${baseUrl}/arquivos/${uploadSemMedico.body.data.id}/download?inline=1`, {
+    // Exibição/listagem: aparece na cirurgia e no tenant; não aparece para outro tenant.
+    const listaAnexo = await request('GET', `/arquivos${qs({ cirurgiaId: cirurgiaMin.body.data.id })}`, undefined, adminToken)
+    assert.equal(listaAnexo.status, 200, JSON.stringify(listaAnexo.body))
+    assert.ok((listaAnexo.body.data as Array<Record<string, any>>).some((a) => a.id === anexoId))
+    const listaAnexoOp = await request('GET', `/arquivos${qs({ cirurgiaId: cirurgiaMin.body.data.id })}`, undefined, operadorToken2)
+    assert.equal(listaAnexoOp.status, 200)
+    assert.ok((listaAnexoOp.body.data as Array<Record<string, any>>).some((a) => a.id === anexoId), 'operador do tenant vê o anexo')
+    const listaAnexoOutro = await request('GET', `/arquivos${qs({ cirurgiaId: cirurgiaMin.body.data.id })}`, undefined, admin2RealToken)
+    assert.equal(listaAnexoOutro.status, 200)
+    assert.equal((listaAnexoOutro.body.data as unknown[]).length, 0, 'outro tenant não vê o anexo')
+
+    // Download inline (Abrir) e attachment (baixar) — admin e operador do tenant; outro tenant 404.
+    const downloadSemMedico = await fetch(`${baseUrl}/arquivos/${anexoId}/download?inline=1`, {
       headers: { Authorization: `Bearer ${adminToken}` },
     })
     assert.equal(downloadSemMedico.status, 200)
     assert.match(String(downloadSemMedico.headers.get('content-disposition') ?? ''), /^inline;/)
     const bytes = Buffer.from(await downloadSemMedico.arrayBuffer())
-    assert.ok(bytes.toString('utf8').startsWith('%PDF-1.4'), 'conteúdo baixado deve ser o PDF enviado')
+    assert.equal(bytes.toString('utf8'), '%PDF-1.4 teste sem medico', 'conteúdo baixado deve ser o PDF enviado')
+    const downloadAttach = await fetch(`${baseUrl}/arquivos/${anexoId}/download`, {
+      headers: { Authorization: `Bearer ${operadorToken2}` },
+    })
+    assert.equal(downloadAttach.status, 200)
+    assert.match(String(downloadAttach.headers.get('content-disposition') ?? ''), /^attachment;/)
+    assert.equal(Buffer.from(await downloadAttach.arrayBuffer()).toString('utf8'), '%PDF-1.4 teste sem medico')
+    assert.equal((await request('GET', `/arquivos/${anexoId}/download`, undefined, admin2RealToken)).status, 404)
+
+    // Atualização de metadados e do conteúdo do anexo local (sem médico).
+    const atualizaAnexo = await request(
+      'PUT',
+      `/arquivos/${anexoId}`,
+      { observacoes: 'atualizado', base64: Buffer.from('%PDF-1.5 atualizado').toString('base64'), contentType: 'application/pdf' },
+      adminToken,
+    )
+    assert.equal(atualizaAnexo.status, 200, JSON.stringify(atualizaAnexo.body))
+    assert.equal(atualizaAnexo.body.data.observacoes, 'atualizado')
+    assert.equal(atualizaAnexo.body.data.medicoId, '')
+    const downloadAtualizado = await fetch(`${baseUrl}/arquivos/${anexoId}/download?inline=1`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    })
+    assert.equal(downloadAtualizado.status, 200)
+    assert.equal(Buffer.from(await downloadAtualizado.arrayBuffer()).toString('utf8'), '%PDF-1.5 atualizado')
+
+    // Exclusão: operador e outro tenant não podem; admin do tenant exclui e o arquivo some (registro + conteúdo).
+    assert.equal((await request('DELETE', `/arquivos/${anexoId}`, undefined, operadorToken2)).status, 403)
+    assert.equal((await request('DELETE', `/arquivos/${anexoId}`, undefined, admin2RealToken)).status, 404)
+    const delAnexo = await request('DELETE', `/arquivos/${anexoId}`, undefined, adminToken)
+    assert.equal(delAnexo.status, 200, JSON.stringify(delAnexo.body))
+    assert.equal((await request('GET', `/arquivos/${anexoId}`, undefined, adminToken)).status, 404)
+    assert.equal((await request('GET', `/arquivos/${anexoId}/download`, undefined, adminToken)).status, 404)
+    assert.equal(await tb_arquivos_conteudo.findOne({ arquivoId: anexoId }).lean(), null, 'conteúdo local deve ser apagado junto')
+    const listaDepoisDel = await request('GET', `/arquivos${qs({ cirurgiaId: cirurgiaMin.body.data.id })}`, undefined, adminToken)
+    assert.equal(listaDepoisDel.status, 200)
+    assert.equal((listaDepoisDel.body.data as unknown[]).length, 0)
     const uploadSemPaciente = await request(
       'POST',
       '/arquivos',
@@ -557,7 +606,7 @@ async function main(): Promise<void> {
       adminToken,
     )
     assert.equal(uploadSemPaciente.status, 400, JSON.stringify(uploadSemPaciente.body))
-    console.log('   OK: anexo PDF sem médico (e sem paciente devolve 400) — médico deixou de bloquear o upload.')
+    console.log('   OK: anexo PDF sem médico: upload, exibição/listagem, download inline/attachment, atualização, isolamento e exclusão verificados.')
 
     // ------------------------------------------------------------------
     console.log('5) Datas em dias úteis, vencimentos editáveis, atrasos, liminar/parcial e filtros...')
