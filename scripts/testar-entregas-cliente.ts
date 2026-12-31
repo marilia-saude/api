@@ -48,6 +48,7 @@ async function main(): Promise<void> {
     lancamentosModule,
     relatoriosModule,
     evolucoesModule,
+    devicesModule,
     http,
   ] = await Promise.all([
     import('../src/server.ts'),
@@ -64,6 +65,7 @@ async function main(): Promise<void> {
     import('../src/domain/schemas/tb_lancamentos.ts'),
     import('../src/domain/schemas/tb_relatorios.ts'),
     import('../src/domain/schemas/tb_evolucoes.ts'),
+    import('../src/domain/schemas/tb_devices.ts'),
     import('node:http'),
   ])
 
@@ -80,6 +82,7 @@ async function main(): Promise<void> {
   const tb_lancamentos = lancamentosModule.default
   const tb_relatorios = relatoriosModule.default
   const tb_evolucoes = evolucoesModule.default
+  const tb_devices = devicesModule.default
 
   const server: Server = http.createServer(app)
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -121,7 +124,18 @@ async function main(): Promise<void> {
         plan: 'pro',
       })
       userIds.push(user.id)
-      const token = jwt.sign({ sub: user.id, type: 'admin' }, env.JWT_KEY, { expiresIn: '1h' })
+      const deviceId = randomUUID()
+      await tb_devices.create({
+        id: randomUUID(),
+        userId: user.id,
+        userAccountId: user.id,
+        deviceId,
+        name: 'Dispositivo de teste',
+        status: 'authorized',
+        authorizedAt: new Date(),
+        authorizedBy: user.id,
+      })
+      const token = jwt.sign({ sub: user.id, type: 'admin', did: deviceId }, env.JWT_KEY, { expiresIn: '1h' })
       return { user, token }
     }
 

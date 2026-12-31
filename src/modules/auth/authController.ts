@@ -10,6 +10,14 @@ function sendAccessError(res: Response, error: unknown, fallback: string): Respo
   return sendError(res, 400, message)
 }
 
+function deviceFromRequest(req: Request): { deviceId: string; deviceName: string; userAgent: string } {
+  return {
+    deviceId: str(req.body?.['deviceId']),
+    deviceName: str(req.body?.['deviceName']),
+    userAgent: str(req.headers['user-agent']).slice(0, 400),
+  }
+}
+
 export default class AuthController {
   static async register(req: Request, res: Response): Promise<Response> {
     const name = str(req.body['name'])
@@ -38,7 +46,7 @@ export default class AuthController {
     }
 
     try {
-      const result = await AuthService.login({ email, password })
+      const result = await AuthService.login({ email, password, ...deviceFromRequest(req) })
       return sendData(res, result)
     } catch (error: unknown) {
       if (error instanceof AccessError) {
@@ -46,6 +54,23 @@ export default class AuthController {
       }
       const message = error instanceof Error ? error.message : 'Não foi possível entrar.'
       return sendError(res, 401, message)
+    }
+  }
+
+  /** POST /auth/login/2fa — segunda etapa: código de 6 dígitos + autorização do dispositivo. */
+  static async login2fa(req: Request, res: Response): Promise<Response> {
+    const email = str(req.body['email'])
+    const code = str(req.body['code'])
+    if (!isEmail(email)) return sendError(res, 400, 'Informe um e-mail válido.')
+    if (!/^\d{6}$/.test(code.replace(/\D/g, ''))) {
+      return sendError(res, 400, 'Informe o código de 6 dígitos enviado por e-mail.')
+    }
+
+    try {
+      const result = await AuthService.login2fa({ email, code, ...deviceFromRequest(req) })
+      return sendData(res, result)
+    } catch (error: unknown) {
+      return sendAccessError(res, error, 'Não foi possível validar o código.')
     }
   }
 

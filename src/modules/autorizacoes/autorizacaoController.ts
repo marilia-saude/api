@@ -4,6 +4,7 @@ import tb_cirurgias from '../../domain/schemas/tb_cirurgias.ts'
 import tb_pacientes from '../../domain/schemas/tb_pacientes.ts'
 import tb_medicos from '../../domain/schemas/tb_medicos.ts'
 import { authUserId, sendData, sendError, str } from '../../helpers/http.ts'
+import { cirurgiasDoEscopo, filtroEscopoMedico } from '../../helpers/escopo.ts'
 
 function parseDate(value: unknown): Date | null {
   if (typeof value !== 'string' || !value) return null
@@ -18,7 +19,13 @@ export default class AutorizacaoController {
     const filter: Record<string, unknown> = { userId }
     const cirurgiaId = str(req.query['cirurgiaId'])
     const status = str(req.query['status'])
-    if (cirurgiaId) filter['cirurgiaId'] = cirurgiaId
+    const escopoIds = await cirurgiasDoEscopo(req, tb_cirurgias)
+    if (escopoIds !== null) {
+      if (cirurgiaId && !escopoIds.includes(cirurgiaId)) return sendData(res, [])
+      filter['cirurgiaId'] = { $in: escopoIds }
+    } else if (cirurgiaId) {
+      filter['cirurgiaId'] = cirurgiaId
+    }
     if (status) filter['status'] = status
     const autorizacoes = await tb_autorizacoes.find(filter).sort({ createdAt: -1 }).limit(1000).lean()
     const cirurgiaIds = [...new Set(autorizacoes.map((a) => a.cirurgiaId))]
@@ -62,7 +69,7 @@ export default class AutorizacaoController {
     if (!cirurgiaId) return sendError(res, 400, 'Informe a cirurgia.')
     if (!convenio) return sendError(res, 400, 'Informe o convênio.')
     // Regra de negócio: a cirurgia precisa pertencer ao mesmo usuário.
-    const cirurgia = await tb_cirurgias.findOne({ id: cirurgiaId, userId }).lean()
+    const cirurgia = await tb_cirurgias.findOne({ id: cirurgiaId, userId, ...filtroEscopoMedico(req) }).lean()
     if (!cirurgia) return sendError(res, 400, 'Cirurgia não encontrada. Selecione uma cirurgia da lista.')
     const created = await tb_autorizacoes.create({
       userId,
@@ -82,8 +89,11 @@ export default class AutorizacaoController {
     const autorizacaoId = str(req.params['autorizacaoId'])
     const status = str(req.body?.['status'])
     if (!['pendente', 'aprovada', 'negada'].includes(status)) return sendError(res, 400, 'Status inválido.')
+    const escopoIds = await cirurgiasDoEscopo(req, tb_cirurgias)
+    const filtro: Record<string, unknown> = { id: autorizacaoId, userId }
+    if (escopoIds !== null) filtro['cirurgiaId'] = { $in: escopoIds }
     const updated = await tb_autorizacoes
-      .findOneAndUpdate({ id: autorizacaoId, userId }, { $set: { status } }, { new: true })
+      .findOneAndUpdate(filtro, { $set: { status } }, { new: true })
       .lean()
     if (!updated) return sendError(res, 404, 'Autorização não encontrada.')
     return sendData(res, updated)
@@ -93,7 +103,10 @@ export default class AutorizacaoController {
     const userId = authUserId(req)
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
     const autorizacaoId = str(req.params['autorizacaoId'])
-    const removed = await tb_autorizacoes.findOneAndDelete({ id: autorizacaoId, userId }).lean()
+    const escopoIds = await cirurgiasDoEscopo(req, tb_cirurgias)
+    const filtro: Record<string, unknown> = { id: autorizacaoId, userId }
+    if (escopoIds !== null) filtro['cirurgiaId'] = { $in: escopoIds }
+    const removed = await tb_autorizacoes.findOneAndDelete(filtro).lean()
     if (!removed) return sendError(res, 404, 'Autorização não encontrada.')
     return sendData(res, { message: 'Autorização removida.' })
   }

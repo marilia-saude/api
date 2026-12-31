@@ -54,7 +54,29 @@ const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
   }
 
   if (typeof error === 'object' && error !== null && 'code' in error && error.code === 11000) {
-    res.status(409).json({ success: false, message: 'Registro duplicado.' })
+    const err = error as { code?: number; keyPattern?: Record<string, unknown>; message?: string }
+    const duplicatedKeys = Object.keys(err.keyPattern ?? {})
+    const collection = String(err.message ?? '').match(/collection:\s*(\S+)/)?.[1] ?? ''
+    if (
+      collection.includes('tb_medicos') ||
+      (duplicatedKeys.includes('crm') && duplicatedKeys.includes('uf'))
+    ) {
+      res.status(409).json({
+        success: false,
+        code: 'CRM_DUPLICADO',
+        message:
+          'Já existe um médico cadastrado com este CRM/UF. Confira e corrija o CRM do médico existente antes de cadastrar outro.',
+      })
+      return
+    }
+    if (collection.includes('tb_devices')) {
+      res.status(409).json({
+        success: false,
+        message: 'Este dispositivo já está registrado. Tente entrar novamente.',
+      })
+      return
+    }
+    res.status(409).json({ success: false, message: 'Já existe um registro com estes dados.' })
     return
   }
 

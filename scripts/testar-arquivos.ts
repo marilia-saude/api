@@ -34,7 +34,7 @@ async function main(): Promise<void> {
   // Evita que server.ts abra listener automático; o teste abre em porta efêmera.
   process.env['VERCEL'] = '1'
 
-  const [{ default: app }, mongooseModule, envModule, usersModule, medicosModule, pacientesModule, arquivosModule, bunny, http] =
+  const [{ default: app }, mongooseModule, envModule, usersModule, medicosModule, pacientesModule, arquivosModule, devicesModule, bunny, http] =
     await Promise.all([
       import('../src/server.ts'),
       import('../src/providers/mongoose.ts'),
@@ -43,6 +43,7 @@ async function main(): Promise<void> {
       import('../src/domain/schemas/tb_medicos.ts'),
       import('../src/domain/schemas/tb_pacientes.ts'),
       import('../src/domain/schemas/tb_arquivos.ts'),
+      import('../src/domain/schemas/tb_devices.ts'),
       import('../src/providers/bunny.ts'),
       import('node:http'),
     ])
@@ -53,6 +54,7 @@ async function main(): Promise<void> {
   const tb_medicos = medicosModule.default
   const tb_pacientes = pacientesModule.default
   const tb_arquivos = arquivosModule.default
+  const tb_devices = devicesModule.default
 
   assert.ok(bunny.isBunnyConfigured(), 'Bunny precisa estar configurada no .env')
   assert.equal(bunny.isBunnyConfigured(), true)
@@ -117,7 +119,18 @@ async function main(): Promise<void> {
         plan: 'pro',
       })
       userIds.push(user.id)
-      const token = jwt.sign({ sub: user.id, type: 'admin' }, env.JWT_KEY, { expiresIn: '1h' })
+      const deviceId = randomUUID()
+      await tb_devices.create({
+        id: randomUUID(),
+        userId: user.id,
+        userAccountId: user.id,
+        deviceId,
+        name: 'Dispositivo de teste',
+        status: 'authorized',
+        authorizedAt: new Date(),
+        authorizedBy: user.id,
+      })
+      const token = jwt.sign({ sub: user.id, type: 'admin', did: deviceId }, env.JWT_KEY, { expiresIn: '1h' })
       return { user, token }
     }
 

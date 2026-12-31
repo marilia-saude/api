@@ -116,6 +116,13 @@ export interface ICirurgia {
   sangue: SangueItem[]
   caixas: CaixaItem[]
   rascunho: boolean
+  /** Data de envio (entrada da solicitação) e vencimentos em dias úteis. */
+  dataEntrada: Date | null
+  vencimentoHospital: Date | null
+  vencimentoConvenio: Date | null
+  /** Flags da solicitação para indicadores da Visão Geral. */
+  liminar: boolean
+  parcial: boolean
   /** Repasse é dado financeiro: a API só devolve para administradores. */
   createdAt: Date
   updatedAt: Date
@@ -128,7 +135,8 @@ const tb_cirurgias = mongoose.model<ICirurgia>(
       id: { type: String, required: true, unique: true, default: () => uuidv4() as string },
       userId: { type: String, required: true, index: true },
       pacienteId: { type: String, required: true, index: true },
-      medicoId: { type: String, required: true, index: true },
+      // Pode ficar vazio (médico opcional no formulário); o escopo do médico usa este campo.
+      medicoId: { type: String, default: '', index: true },
       // Rascunhos podem não ter procedimento ainda (string vazia).
       procedimento: { type: String, default: '', trim: true },
       hospital: { type: String, default: null, trim: true },
@@ -231,6 +239,11 @@ const tb_cirurgias = mongoose.model<ICirurgia>(
         default: [],
       },
       rascunho: { type: Boolean, default: false, index: true },
+      dataEntrada: { type: Date, default: null, index: true },
+      vencimentoHospital: { type: Date, default: null, index: true },
+      vencimentoConvenio: { type: Date, default: null, index: true },
+      liminar: { type: Boolean, default: false, index: true },
+      parcial: { type: Boolean, default: false, index: true },
     },
     { timestamps: true },
   ),
@@ -240,5 +253,6 @@ tb_cirurgias.schema.index({ userId: 1, etapa: 1 })
 tb_cirurgias.schema.index({ userId: 1, dataPrevista: -1 })
 tb_cirurgias.schema.index({ userId: 1, solicitacao: 1 })
 tb_cirurgias.schema.index({ userId: 1, cobranca: 1 })
+tb_cirurgias.schema.index({ userId: 1, medicoId: 1 })
 
 export default tb_cirurgias

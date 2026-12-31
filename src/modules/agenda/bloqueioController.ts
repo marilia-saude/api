@@ -1,7 +1,7 @@
 import type { Request, Response } from 'express'
 import tb_bloqueios from '../../domain/schemas/tb_bloqueios.ts'
 import tb_medicos from '../../domain/schemas/tb_medicos.ts'
-import { authUserId, sendData, sendError, str } from '../../helpers/http.ts'
+import { authMedicoId, authUserId, sendData, sendError, str } from '../../helpers/http.ts'
 import { isoDay, parseDayStart } from '../../helpers/search.ts'
 
 function startOfDay(value: Date): Date {
@@ -98,12 +98,17 @@ export default class BloqueioController {
   static async list(req: Request, res: Response): Promise<Response> {
     const userId = authUserId(req)
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
-    const medicoId = str(req.query['medicoId'])
+    const escopoMedicoId = authMedicoId(req)
+    const medicoId = escopoMedicoId ?? str(req.query['medicoId'])
     const filtro: Record<string, unknown> = { userId }
-    if (medicoId) filtro['medicoId'] = medicoId
+    if (escopoMedicoId !== null) {
+      filtro['$or'] = [{ medicoId: escopoMedicoId }, { medicoId: null }, { medicoId: { $exists: false } }]
+    } else if (medicoId) {
+      filtro['medicoId'] = medicoId
+    }
     const [items, medicos] = await Promise.all([
       tb_bloqueios.find(filtro).sort({ data: 1, dataInicio: 1 }).limit(500).lean(),
-      tb_medicos.find({ userId }).select({ id: 1, nome: 1 }).lean(),
+      tb_medicos.find({ userId, ...(escopoMedicoId !== null ? { id: escopoMedicoId } : {}) }).select({ id: 1, nome: 1 }).lean(),
     ])
     const medicoMap = new Map(medicos.map((m) => [m.id, m.nome]))
     const enriched = items.map((raw) => {

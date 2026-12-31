@@ -51,6 +51,7 @@ async function main(): Promise<void> {
     relatoriosModule,
     evolucoesModule,
     arquivosModule,
+    devicesModule,
     http,
   ] = await Promise.all([
     import('../src/server.ts'),
@@ -68,6 +69,7 @@ async function main(): Promise<void> {
     import('../src/domain/schemas/tb_relatorios.ts'),
     import('../src/domain/schemas/tb_evolucoes.ts'),
     import('../src/domain/schemas/tb_arquivos.ts'),
+    import('../src/domain/schemas/tb_devices.ts'),
     import('node:http'),
   ])
 
@@ -85,6 +87,7 @@ async function main(): Promise<void> {
   const tb_relatorios = relatoriosModule.default
   const tb_evolucoes = evolucoesModule.default
   const tb_arquivos = arquivosModule.default
+  const tb_devices = devicesModule.default
 
   const server: Server = http.createServer(app)
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -126,7 +129,19 @@ async function main(): Promise<void> {
         plan: 'pro',
       })
       userIds.push(user.id)
-      const token = jwt.sign({ sub: user.id, type }, env.JWT_KEY, { expiresIn: '1h' })
+      // Dispositivo já autorizado: o teste injeta o JWT diretamente, sem passar pelo 2FA.
+      const deviceId = randomUUID()
+      await tb_devices.create({
+        id: randomUUID(),
+        userId: user.id,
+        userAccountId: user.id,
+        deviceId,
+        name: 'Dispositivo de teste',
+        status: 'authorized',
+        authorizedAt: new Date(),
+        authorizedBy: user.id,
+      })
+      const token = jwt.sign({ sub: user.id, type, did: deviceId }, env.JWT_KEY, { expiresIn: '1h' })
       return { user, token }
     }
 
@@ -204,14 +219,16 @@ async function main(): Promise<void> {
     assert.equal(draft.body.data.procedimento, '', 'Rascunho não deve gravar "Rascunho" como procedimento')
     const cirurgiaId = draft.body.data.id as string
 
-    const criarSemOpme = await request(
+    // Lote 31/12: o envio reduzido passou a exigir apenas hospital, paciente
+    // (nome/sexo/nascimento/convênio/celular) — sem hospital deve recusar.
+    const criarSemHospital = await request(
       'POST',
       '/cirurgias',
       { pacienteId: pacienteAdmin.id, medicoId: medicoAdmin.id, procedimento: 'Teste', validarCompleto: true },
       admin.token,
     )
-    assert.equal(criarSemOpme.status, 400, JSON.stringify(criarSemOpme.body))
-    assert.match(String(criarSemOpme.body.message), /OPME/i)
+    assert.equal(criarSemHospital.status, 400, JSON.stringify(criarSemHospital.body))
+    assert.match(String(criarSemHospital.body.message), /hospital/i)
 
     const resumoComRascunho = await request('GET', '/cirurgias/solicitacoes/resumo', undefined, admin.token)
     assert.equal(resumoComRascunho.status, 200)
@@ -380,25 +397,33 @@ async function main(): Promise<void> {
     )
     assert.equal(invalidoSemProc.status, 404)
 
+    // Lote 31/12: procedimentos e alergia ao látex deixaram de ser obrigatórios no envio.
     const semProcedimentos = await request(
       'PUT',
       `/cirurgias/${cirurgiaId}`,
       { procedimentos: [], validarCompleto: true, rascunho: false },
       admin.token,
     )
-    assert.equal(semProcedimentos.status, 400, JSON.stringify(semProcedimentos.body))
-    assert.match(String(semProcedimentos.body.message), /procedimento/i)
-    const getDepoisInvalido = await request('GET', `/cirurgias/${cirurgiaId}`, undefined, admin.token)
-    assert.equal(getDepoisInvalido.body.data.procedimentos.length, 2, 'Falha de validação não deve gravar')
+    assert.equal(semProcedimentos.status, 200, JSON.stringify(semProcedimentos.body))
+    assert.equal(semProcedimentos.body.data.procedimentos.length, 0)
 
     const semLatex = await request(
       'PUT',
       `/cirurgias/${cirurgiaId}`,
-      { ...formCompleto, alergicoLatex: null },
+      { alergicoLatex: null },
       admin.token,
     )
-    assert.equal(semLatex.status, 400, JSON.stringify(semLatex.body))
-    assert.match(String(semLatex.body.message), /látex/i)
+    assert.equal(semLatex.status, 200, JSON.stringify(semLatex.body))
+    assert.equal(semLatex.body.data.alergicoLatex, null)
+
+    // Restaura o formulário completo para os passos seguintes (OPME/reenvio).
+    const restaura = await request(
+      'PUT',
+      `/cirurgias/${cirurgiaId}`,
+      { procedimentos: formCompleto.procedimentos, alergicoLatex: true },
+      admin.token,
+    )
+    assert.equal(restaura.status, 200, JSON.stringify(restaura.body))
     console.log('   OK: rascunho não conta no resumo, envio valida obrigatórios, campos e OPME sincronizados.')
 
     // ------------------------------------------------------------------

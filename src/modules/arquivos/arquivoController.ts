@@ -5,7 +5,8 @@ import tb_medicos from '../../domain/schemas/tb_medicos.ts'
 import tb_pacientes from '../../domain/schemas/tb_pacientes.ts'
 import tb_cirurgias from '../../domain/schemas/tb_cirurgias.ts'
 import { env } from '../../config/env.ts'
-import { authUserId, optStr, sendData, sendError, str } from '../../helpers/http.ts'
+import { authMedicoId, authUserId, optStr, sendData, sendError, str } from '../../helpers/http.ts'
+import { filtroEscopoMedico } from '../../helpers/escopo.ts'
 import {
   buildBunnyCdnUrl,
   buildBunnyStorageUrl,
@@ -180,6 +181,7 @@ async function validateDoctorPatient(
   userId: string,
   medicoId: string,
   pacienteId: string,
+  escopoMedicoId: string | null = null,
 ): Promise<string | null> {
   if (!medicoId) return 'Informe o médico.'
   if (!pacienteId) return 'Informe o paciente.'
@@ -189,7 +191,21 @@ async function validateDoctorPatient(
   ])
   if (!medico) return 'Médico não encontrado.'
   if (!paciente) return 'Paciente não encontrado.'
+  if (escopoMedicoId !== null) {
+    if (medicoId !== escopoMedicoId) return 'Arquivo não pertence aos seus processos.'
+    const pacienteOk =
+      (await tb_pacientes.exists({ id: pacienteId, userId, medicoId: escopoMedicoId })) ||
+      (await tb_cirurgias.exists({ userId, medicoId: escopoMedicoId, pacienteId }))
+    if (!pacienteOk) return 'Paciente não encontrado.'
+  }
   return null
+}
+
+/** Filtro de escopo do médico aplicável a arquivos. */
+function escopoArquivo(req: Request): Record<string, unknown> {
+  const medicoId = authMedicoId(req)
+  if (medicoId !== null) return { medicoId }
+  return {}
 }
 
 function readOptionalText(
@@ -221,6 +237,8 @@ export default class ArquivoController {
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
 
     const conditions: Array<Record<string, unknown>> = [{ userId }]
+    const escopoMedicoId = authMedicoId(req)
+    if (escopoMedicoId !== null) conditions.push({ medicoId: escopoMedicoId })
 
     const ambienteRaw = str(req.query['ambiente'])
     if (ambienteRaw !== '*') {
@@ -321,7 +339,7 @@ export default class ArquivoController {
     const userId = authUserId(req)
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
     const id = str(req.params['id'])
-    const arquivo = await tb_arquivos.findOne({ id, userId }).lean()
+    const arquivo = await tb_arquivos.findOne({ id, userId, ...escopoArquivo(req) }).lean()
     if (!arquivo) return sendError(res, 404, 'Arquivo não encontrado.')
     return sendData(res, arquivo)
   }
@@ -370,9 +388,10 @@ export default class ArquivoController {
     const contentType = cleanContentType(body['contentType'], extensao)
     if (!contentType) return sendError(res, 400, 'Content-Type inválido.')
 
-    const medicoId = str(body['medicoId'])
+    const escopoMedicoId = authMedicoId(req)
+    const medicoId = escopoMedicoId ?? str(body['medicoId'])
     const pacienteId = str(body['pacienteId'])
-    const refError = await validateDoctorPatient(userId, medicoId, pacienteId)
+    const refError = await validateDoctorPatient(userId, medicoId, pacienteId, escopoMedicoId)
     if (refError) return sendError(res, 400, refError)
 
     const prontuario = readOptionalText(body['prontuarioId'], 120, 'ID do prontuário')
@@ -380,7 +399,7 @@ export default class ArquivoController {
     const cirurgiaRaw = readOptionalText(body['cirurgiaId'], 120, 'Cirurgia')
     if (!cirurgiaRaw.ok) return sendError(res, 400, cirurgiaRaw.message)
     if (cirurgiaRaw.value) {
-      const cirurgiaOk = await tb_cirurgias.exists({ id: cirurgiaRaw.value, userId })
+      const cirurgiaOk = await tb_cirurgias.exists({ id: cirurgiaRaw.value, userId, ...filtroEscopoMedico(req) })
       if (!cirurgiaOk) return sendError(res, 400, 'Cirurgia não encontrada.')
     }
     const hospital = readOptionalText(body['hospital'], 160, 'Hospital')
@@ -445,7 +464,7 @@ export default class ArquivoController {
       return sendError(res, 503, 'Armazenamento de arquivos não configurado (Bunny).')
     }
     const id = str(req.params['id'])
-    const arquivo = await tb_arquivos.findOne({ id, userId }).lean()
+    const arquivo = await tb_arquivos.findOne({ id, userId, ...escopoArquivo(req) }).lean()
     if (!arquivo) return sendError(res, 404, 'Arquivo não encontrado.')
 
     try {
@@ -477,7 +496,7 @@ export default class ArquivoController {
       return sendError(res, 503, 'Armazenamento de arquivos não configurado (Bunny).')
     }
     const id = str(req.params['id'])
-    const arquivo = await tb_arquivos.findOne({ id, userId }).lean()
+    const arquivo = await tb_arquivos.findOne({ id, userId, ...escopoArquivo(req) }).lean()
     if (!arquivo) return sendError(res, 404, 'Arquivo não encontrado.')
 
     const body = bodyOf(req)
@@ -507,7 +526,7 @@ export default class ArquivoController {
       const parsed = readOptionalText(body['cirurgiaId'], 120, 'Cirurgia')
       if (!parsed.ok) return sendError(res, 400, parsed.message)
       if (parsed.value) {
-        const cirurgiaOk = await tb_cirurgias.exists({ id: parsed.value, userId })
+        const cirurgiaOk = await tb_cirurgias.exists({ id: parsed.value, userId, ...filtroEscopoMedico(req) })
         if (!cirurgiaOk) return sendError(res, 400, 'Cirurgia não encontrada.')
       }
       patch['cirurgiaId'] = parsed.value
@@ -531,10 +550,11 @@ export default class ArquivoController {
       patch['extensao'] = nextExt
     }
 
-    const nextMedicoId = has(body, 'medicoId') ? str(body['medicoId']) : arquivo.medicoId
+    const escopoMedicoId = authMedicoId(req)
+    const nextMedicoId = escopoMedicoId ?? (has(body, 'medicoId') ? str(body['medicoId']) : arquivo.medicoId)
     const nextPacienteId = has(body, 'pacienteId') ? str(body['pacienteId']) : arquivo.pacienteId
     if (has(body, 'medicoId') || has(body, 'pacienteId')) {
-      const refError = await validateDoctorPatient(userId, nextMedicoId, nextPacienteId)
+      const refError = await validateDoctorPatient(userId, nextMedicoId, nextPacienteId, escopoMedicoId)
       if (refError) return sendError(res, 400, refError)
       patch['medicoId'] = nextMedicoId
       patch['pacienteId'] = nextPacienteId
@@ -588,7 +608,7 @@ export default class ArquivoController {
         const uploaded = await uploadBuffer(newPath, newData, contentTypeFinal)
         const updated = await tb_arquivos
           .findOneAndUpdate(
-            { id, userId },
+            { id, userId, ...escopoArquivo(req) },
             {
               $set: {
                 ...patch,
@@ -622,7 +642,7 @@ export default class ArquivoController {
         }
         const updated = await tb_arquivos
           .findOneAndUpdate(
-            { id, userId },
+            { id, userId, ...escopoArquivo(req) },
             {
               $set: {
                 ...patch,
@@ -644,7 +664,7 @@ export default class ArquivoController {
       if (Object.keys(patch).length === 0) return sendData(res, arquivo)
 
       const updated = await tb_arquivos
-        .findOneAndUpdate({ id, userId }, { $set: patch }, { returnDocument: 'after' })
+        .findOneAndUpdate({ id, userId, ...escopoArquivo(req) }, { $set: patch }, { returnDocument: 'after' })
         .lean()
       if (!updated) return sendError(res, 404, 'Arquivo não encontrado.')
       return sendData(res, updated)
@@ -662,7 +682,7 @@ export default class ArquivoController {
       return sendError(res, 503, 'Armazenamento de arquivos não configurado (Bunny).')
     }
     const id = str(req.params['id'])
-    const arquivo = await tb_arquivos.findOne({ id, userId }).lean()
+    const arquivo = await tb_arquivos.findOne({ id, userId, ...escopoArquivo(req) }).lean()
     if (!arquivo) return sendError(res, 404, 'Arquivo não encontrado.')
 
     try {
@@ -673,7 +693,7 @@ export default class ArquivoController {
       if (!/não encontrado/i.test(message)) return sendError(res, 502, message)
     }
 
-    await tb_arquivos.deleteOne({ id, userId })
+    await tb_arquivos.deleteOne({ id, userId, ...escopoArquivo(req) })
     return sendData(res, {
       message: 'Arquivo excluído.',
       id: arquivo.id,

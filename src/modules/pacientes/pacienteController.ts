@@ -2,7 +2,8 @@ import type { Request, Response } from 'express'
 import tb_pacientes from '../../domain/schemas/tb_pacientes.ts'
 import tb_cirurgias from '../../domain/schemas/tb_cirurgias.ts'
 import tb_medicos from '../../domain/schemas/tb_medicos.ts'
-import { authUserId, sendData, sendError, str } from '../../helpers/http.ts'
+import { authMedicoId, authUserId, sendData, sendError, str } from '../../helpers/http.ts'
+import { pacientesDoMedico } from '../../helpers/escopo.ts'
 import { matchesSearch } from '../../helpers/search.ts'
 
 function parseDate(value: unknown): Date | null {
@@ -23,9 +24,15 @@ export default class PacienteController {
     const search = str(req.query['search'])
     const convenio = str(req.query['convenio']).toLowerCase()
     const medicoId = str(req.query['medicoId'])
+    const escopoMedicoId = authMedicoId(req)
+    const pacientesIds = await pacientesDoMedico(req, tb_cirurgias)
+    const filtro: Record<string, unknown> = { userId }
+    if (escopoMedicoId !== null) {
+      filtro['$or'] = [{ medicoId: escopoMedicoId }, { id: { $in: pacientesIds ?? [] } }]
+    }
     const [todos, medicos] = await Promise.all([
-      tb_pacientes.find({ userId }).sort({ nome: 1 }).limit(2000).lean(),
-      tb_medicos.find({ userId }).select({ id: 1, nome: 1 }).lean(),
+      tb_pacientes.find(filtro).sort({ nome: 1 }).limit(2000).lean(),
+      tb_medicos.find({ userId, ...(escopoMedicoId !== null ? { id: escopoMedicoId } : {}) }).select({ id: 1, nome: 1 }).lean(),
     ])
     const medicoMap = new Map(medicos.map((m) => [m.id, m.nome]))
     const pacientes = todos
@@ -47,7 +54,8 @@ export default class PacienteController {
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
     const nome = str(req.body?.['nome'])
     if (nome.length < 2) return sendError(res, 400, 'Informe o nome do paciente.')
-    const medicoId = str(req.body?.['medicoId']) || null
+    const escopoMedicoId = authMedicoId(req)
+    let medicoId: string | null = escopoMedicoId ?? (str(req.body?.['medicoId']) || null)
     if (medicoId) {
       const medico = await tb_medicos.exists({ id: medicoId, userId })
       if (!medico) return sendError(res, 400, 'Médico responsável não encontrado.')
@@ -83,19 +91,32 @@ export default class PacienteController {
       if (nome.length < 2) return sendError(res, 400, 'Informe o nome do paciente.')
       patch['nome'] = nome
     }
-    for (const key of ['cpf', 'carteirinha', 'convenio', 'telefone', 'medicoId', 'observacoes', 'rne', 'passaporte', 'plano', 'celular', 'whatsapp'] as const) {
+    for (const key of ['cpf', 'carteirinha', 'convenio', 'telefone', 'observacoes', 'rne', 'passaporte', 'plano', 'celular', 'whatsapp'] as const) {
       if (req.body?.[key] !== undefined) patch[key] = str(req.body[key]) || null
     }
     if (req.body?.['email'] !== undefined) patch['email'] = str(req.body['email']).toLowerCase() || null
     if (req.body?.['sexo'] !== undefined) patch['sexo'] = parseSexo(req.body['sexo'])
-    if (req.body?.['medicoId']) {
-      const medico = await tb_medicos.exists({ id: str(req.body['medicoId']), userId })
-      if (!medico) return sendError(res, 400, 'Médico responsável não encontrado.')
+    const escopoMedicoId = authMedicoId(req)
+    if (escopoMedicoId !== null) {
+      // Médico não troca o responsável; só vincula a si quando o paciente está sem médico.
+      const atual = await tb_pacientes.findOne({ id: pacienteId, userId }).select({ medicoId: 1 }).lean()
+      if (atual && !atual.medicoId) patch['medicoId'] = escopoMedicoId
+    } else if (req.body?.['medicoId'] !== undefined) {
+      const medicoIdBody = str(req.body['medicoId']) || null
+      if (medicoIdBody) {
+        const medico = await tb_medicos.exists({ id: medicoIdBody, userId })
+        if (!medico) return sendError(res, 400, 'Médico responsável não encontrado.')
+      }
+      patch['medicoId'] = medicoIdBody
     }
     if (req.body?.['dataNascimento'] !== undefined) {
       patch['dataNascimento'] = parseDate(req.body['dataNascimento'])
     }
-    const updated = await tb_pacientes.findOneAndUpdate({ id: pacienteId, userId }, { $set: patch }, { new: true }).lean()
+    const filtroBusca: Record<string, unknown> = { id: pacienteId, userId }
+    if (escopoMedicoId !== null) {
+      filtroBusca['$or'] = [{ medicoId: escopoMedicoId }, { id: { $in: (await pacientesDoMedico(req, tb_cirurgias)) ?? [] } }]
+    }
+    const updated = await tb_pacientes.findOneAndUpdate(filtroBusca, { $set: patch }, { new: true }).lean()
     if (!updated) return sendError(res, 404, 'Paciente não encontrado.')
     return sendData(res, updated)
   }

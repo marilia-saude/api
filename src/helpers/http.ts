@@ -22,8 +22,35 @@ export function asyncHandler(
   }
 }
 
+/**
+ * Tenant do usuário logado (dono dos dados). Para administradores é o próprio id;
+ * para subordinados é o `ownerUserId` do admin que os criou.
+ */
 export function authUserId(req: Request): string | null {
+  return req.auth?.tenantId ?? null
+}
+
+/** Id da conta autenticada (quem está usando o sistema). */
+export function authSub(req: Request): string | null {
   return req.auth?.sub ?? null
+}
+
+export function isAdmin(req: Request): boolean {
+  return req.auth?.type === 'admin'
+}
+
+export function isMedico(req: Request): boolean {
+  return req.auth?.type === 'medico'
+}
+
+/** Filtro obrigatório de escopo do médico (null para os demais papéis). */
+export function authMedicoId(req: Request): string | null {
+  return req.auth?.type === 'medico' ? req.auth?.medicoId ?? '' : null
+}
+
+/** Acesso a dados financeiros (repasse/relatórios/financeiro): somente admin. */
+export function podeVerFinanceiro(req: Request): boolean {
+  return req.auth?.type === 'admin'
 }
 
 export function str(value: unknown): string {
