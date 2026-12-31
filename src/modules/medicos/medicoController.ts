@@ -4,7 +4,7 @@ import tb_pacientes from '../../domain/schemas/tb_pacientes.ts'
 import tb_cirurgias from '../../domain/schemas/tb_cirurgias.ts'
 import tb_users from '../../domain/schemas/tb_users.ts'
 import { authUserId, sendData, sendError, str } from '../../helpers/http.ts'
-import { matchesSearch } from '../../helpers/search.ts'
+import { matchesSearch, parseDayEnd, parseDayStart } from '../../helpers/search.ts'
 
 /** Normaliza o CRM: remove prefixo "CRM", espaços, máscara e pontuação; maiúsculas. */
 export function normalizarCrm(value: unknown): string {
@@ -51,17 +51,34 @@ export default class MedicoController {
     const search = str(req.query['search'])
     const especialidade = str(req.query['especialidade']).toLowerCase()
     const status = str(req.query['status']).toLowerCase()
+    const dataInicioRaw = str(req.query['dataInicio'])
+    const dataFimRaw = str(req.query['dataFim'])
+    const dataInicio = dataInicioRaw ? parseDayStart(dataInicioRaw) : null
+    const dataFim = dataFimRaw ? parseDayEnd(dataFimRaw) : null
+    const ordenar = str(req.query['sort']).toLowerCase()
     const todos = await tb_medicos.find({ userId }).sort({ nome: 1 }).limit(1000).lean()
     const medicos = todos.filter((m) => {
       if (especialidade && (m.especialidade ?? '').toLowerCase() !== especialidade) return false
       if (status === 'ativo' && !m.ativo) return false
       if (status === 'inativo' && m.ativo) return false
+      const criadoEm = m.createdAt ? new Date(m.createdAt) : null
+      if (dataInicio) {
+        if (!criadoEm || criadoEm.getTime() < dataInicio.getTime()) return false
+      }
+      if (dataFim) {
+        if (!criadoEm || criadoEm.getTime() > dataFim.getTime()) return false
+      }
       if (!search) return true
       return matchesSearch(
         [m.nome, m.crm, `${m.crm}/${m.uf}`, m.uf, m.especialidade, m.telefone, m.email],
         search,
       )
     })
+    if (ordenar === 'recentes') {
+      medicos.sort((a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime())
+    } else if (ordenar === 'antigos') {
+      medicos.sort((a, b) => new Date(a.createdAt ?? 0).getTime() - new Date(b.createdAt ?? 0).getTime())
+    }
     return sendData(res, medicos)
   }
 

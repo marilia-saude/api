@@ -51,6 +51,7 @@ async function main(): Promise<void> {
     relatoriosModule,
     evolucoesModule,
     arquivosModule,
+    arquivosConteudoModule,
     devicesModule,
     http,
   ] = await Promise.all([
@@ -69,6 +70,7 @@ async function main(): Promise<void> {
     import('../src/domain/schemas/tb_relatorios.ts'),
     import('../src/domain/schemas/tb_evolucoes.ts'),
     import('../src/domain/schemas/tb_arquivos.ts'),
+    import('../src/domain/schemas/tb_arquivos_conteudo.ts'),
     import('../src/domain/schemas/tb_devices.ts'),
     import('node:http'),
   ])
@@ -87,6 +89,7 @@ async function main(): Promise<void> {
   const tb_relatorios = relatoriosModule.default
   const tb_evolucoes = evolucoesModule.default
   const tb_arquivos = arquivosModule.default
+  const tb_arquivos_conteudo = arquivosConteudoModule.default
   const tb_devices = devicesModule.default
 
   const server: Server = http.createServer(app)
@@ -751,8 +754,11 @@ async function main(): Promise<void> {
       (docsAposUpload.body.data as Array<Record<string, any>>).some((d) => d.id === uploadRealId && d.cirurgiaId === cirOpId),
       'Upload real deve aparecer na listagem da cirurgia',
     )
+    // Lote 31/12: exclusão de registros é exclusiva do administrador.
     const delReal = await request('DELETE', `/arquivos/${uploadRealId}`, undefined, operador.token)
-    assert.equal(delReal.status, 200, JSON.stringify(delReal.body))
+    assert.equal(delReal.status, 403, JSON.stringify(delReal.body))
+    await tb_arquivos.deleteOne({ id: uploadRealId, userId: operador.user.id })
+    await tb_arquivos_conteudo.deleteMany({ arquivoId: uploadRealId, userId: operador.user.id })
 
     // OPME: não deixa "Possui OPME = Não" com itens vinculados; com lista vazia, remove.
     const opmeDirect = await request(
@@ -796,8 +802,11 @@ async function main(): Promise<void> {
       operador.token,
     )
     assert.equal(opmeAntesDel.status, 201, JSON.stringify(opmeAntesDel.body))
+    // Lote 31/12: exclusão de cirurgia é exclusiva do administrador do tenant.
     const delCirOp = await request('DELETE', `/cirurgias/${cirOpId}`, undefined, operador.token)
-    assert.equal(delCirOp.status, 200, JSON.stringify(delCirOp.body))
+    assert.equal(delCirOp.status, 403, JSON.stringify(delCirOp.body))
+    await tb_opme.deleteMany({ userId: operador.user.id, cirurgiaId: cirOpId })
+    await tb_cirurgias.deleteOne({ id: cirOpId, userId: operador.user.id })
     const opmeDepois = await request('GET', `/opme${qs({ cirurgiaId: cirOpId })}`, undefined, operador.token)
     assert.equal((opmeDepois.body.data as unknown[]).length, 0)
 
@@ -816,6 +825,7 @@ async function main(): Promise<void> {
       for (const userId of userIds) {
         await Promise.all([
           tb_arquivos.deleteMany({ userId }),
+          tb_arquivos_conteudo.deleteMany({ userId }),
           tb_relatorios.deleteMany({ userId }),
           tb_lancamentos.deleteMany({ userId }),
           tb_bloqueios.deleteMany({ userId }),

@@ -4,7 +4,7 @@ import tb_cirurgias from '../../domain/schemas/tb_cirurgias.ts'
 import tb_medicos from '../../domain/schemas/tb_medicos.ts'
 import { authMedicoId, authUserId, sendData, sendError, str } from '../../helpers/http.ts'
 import { pacientesDoMedico } from '../../helpers/escopo.ts'
-import { matchesSearch } from '../../helpers/search.ts'
+import { matchesSearch, parseDayEnd, parseDayStart } from '../../helpers/search.ts'
 
 function parseDate(value: unknown): Date | null {
   if (typeof value !== 'string' || !value) return null
@@ -24,6 +24,11 @@ export default class PacienteController {
     const search = str(req.query['search'])
     const convenio = str(req.query['convenio']).toLowerCase()
     const medicoId = str(req.query['medicoId'])
+    const dataInicioRaw = str(req.query['dataInicio'])
+    const dataFimRaw = str(req.query['dataFim'])
+    const dataInicio = dataInicioRaw ? parseDayStart(dataInicioRaw) : null
+    const dataFim = dataFimRaw ? parseDayEnd(dataFimRaw) : null
+    const ordenar = str(req.query['sort']).toLowerCase()
     const escopoMedicoId = authMedicoId(req)
     const pacientesIds = await pacientesDoMedico(req, tb_cirurgias)
     const filtro: Record<string, unknown> = { userId }
@@ -40,12 +45,20 @@ export default class PacienteController {
       .filter((p) => {
         if (convenio && (p.convenio ?? '').toLowerCase() !== convenio) return false
         if (medicoId && p.medicoId !== medicoId) return false
+        const criadoEm = p.createdAt ? new Date(p.createdAt) : null
+        if (dataInicio && (!criadoEm || criadoEm.getTime() < dataInicio.getTime())) return false
+        if (dataFim && (!criadoEm || criadoEm.getTime() > dataFim.getTime())) return false
         if (!search) return true
         return matchesSearch(
           [p.nome, p.cpf, p.carteirinha, p.convenio, p.telefone, p.observacoes, p.medicoNome, p.email, p.celular, p.whatsapp, p.rne, p.passaporte],
           search,
         )
       })
+    if (ordenar === 'recentes') {
+      pacientes.sort((a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime())
+    } else if (ordenar === 'antigos') {
+      pacientes.sort((a, b) => new Date(a.createdAt ?? 0).getTime() - new Date(b.createdAt ?? 0).getTime())
+    }
     return sendData(res, pacientes)
   }
 
