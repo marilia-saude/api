@@ -3,6 +3,7 @@ import tb_opme from '../../domain/schemas/tb_opme.ts'
 import tb_cirurgias from '../../domain/schemas/tb_cirurgias.ts'
 import tb_pacientes from '../../domain/schemas/tb_pacientes.ts'
 import { authUserId, num, sendData, sendError, str } from '../../helpers/http.ts'
+import { cirurgiasDoEscopo, filtroEscopoMedico } from '../../helpers/escopo.ts'
 
 export default class OpmeController {
   static async list(req: Request, res: Response): Promise<Response> {
@@ -10,7 +11,13 @@ export default class OpmeController {
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
     const filter: Record<string, unknown> = { userId }
     const cirurgiaId = str(req.query['cirurgiaId'])
-    if (cirurgiaId) filter['cirurgiaId'] = cirurgiaId
+    const escopoIds = await cirurgiasDoEscopo(req, tb_cirurgias)
+    if (escopoIds !== null) {
+      if (cirurgiaId && !escopoIds.includes(cirurgiaId)) return sendData(res, [])
+      filter['cirurgiaId'] = { $in: escopoIds }
+    } else if (cirurgiaId) {
+      filter['cirurgiaId'] = cirurgiaId
+    }
     const rows = await tb_opme.find(filter).sort({ createdAt: -1 }).limit(1000).lean()
     const cirurgiaIds = [...new Set(rows.map((r) => r.cirurgiaId))]
     const cirurgias = await tb_cirurgias
@@ -41,7 +48,7 @@ export default class OpmeController {
     if (!cirurgiaId) return sendError(res, 400, 'Informe a cirurgia.')
     if (item.length < 2) return sendError(res, 400, 'Informe o material OPME.')
     // Regra de negócio: a cirurgia precisa pertencer ao mesmo usuário.
-    const cirurgia = await tb_cirurgias.findOne({ id: cirurgiaId, userId }).lean()
+    const cirurgia = await tb_cirurgias.findOne({ id: cirurgiaId, userId, ...filtroEscopoMedico(req) }).lean()
     if (!cirurgia) return sendError(res, 400, 'Cirurgia não encontrada.')
     const quantidade = num(req.body?.['quantidade'])
     const created = await tb_opme.create({
@@ -66,7 +73,10 @@ export default class OpmeController {
     const opmeId = str(req.params['opmeId'])
     const status = str(req.body?.['status'])
     if (!['solicitado', 'aprovado', 'entregue'].includes(status)) return sendError(res, 400, 'Status inválido.')
-    const updated = await tb_opme.findOneAndUpdate({ id: opmeId, userId }, { $set: { status } }, { new: true }).lean()
+    const escopoIds = await cirurgiasDoEscopo(req, tb_cirurgias)
+    const filtro: Record<string, unknown> = { id: opmeId, userId }
+    if (escopoIds !== null) filtro['cirurgiaId'] = { $in: escopoIds }
+    const updated = await tb_opme.findOneAndUpdate(filtro, { $set: { status } }, { new: true }).lean()
     if (!updated) return sendError(res, 404, 'Item OPME não encontrado.')
     return sendData(res, updated)
   }
@@ -74,7 +84,10 @@ export default class OpmeController {
   static async remove(req: Request, res: Response): Promise<Response> {
     const userId = authUserId(req)
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
-    const removed = await tb_opme.findOneAndDelete({ id: str(req.params['opmeId']), userId }).lean()
+    const escopoIds = await cirurgiasDoEscopo(req, tb_cirurgias)
+    const filtro: Record<string, unknown> = { id: str(req.params['opmeId']), userId }
+    if (escopoIds !== null) filtro['cirurgiaId'] = { $in: escopoIds }
+    const removed = await tb_opme.findOneAndDelete(filtro).lean()
     if (!removed) return sendError(res, 404, 'Item OPME não encontrado.')
     return sendData(res, { message: 'Item removido.' })
   }

@@ -4,7 +4,9 @@ import { logEvolucao } from './evolucaoController.ts'
 import tb_pacientes from '../../domain/schemas/tb_pacientes.ts'
 import tb_medicos from '../../domain/schemas/tb_medicos.ts'
 import tb_autorizacoes from '../../domain/schemas/tb_autorizacoes.ts'
-import { authUserId, sendData, sendError, str } from '../../helpers/http.ts'
+import { authMedicoId, authSub, authUserId, podeVerFinanceiro, sendData, sendError, str } from '../../helpers/http.ts'
+import { filtroEscopoMedico } from '../../helpers/escopo.ts'
+import { calcularAtrasos, prazosParaResposta } from '../../helpers/prazos.ts'
 
 const ALERTA_DIAS = 120
 
@@ -80,14 +82,23 @@ interface Enriquecida {
   sangue: Array<{ item: string; quantidade: number }>
   caixas: Array<{ caixa: string; observacoes: string; quantidade: number }>
   rascunho: boolean
+  dataEntrada: string | null
+  vencimentoHospital: string | null
+  vencimentoConvenio: string | null
+  liminar: boolean
+  parcial: boolean
+  atrasoHospital: boolean
+  atrasoConvenio: boolean
+  diasAtrasoHospital: number
+  diasAtrasoConvenio: number
   semaforo: Semaforo
   createdAt: Date
   updatedAt: Date
 }
 
-function sanitizarParaPapel<T extends Record<string, unknown>>(row: T, req: Request): T {
-  if (req.auth?.type === 'admin') return row
-  return { ...row, repasse: null }
+function sanitizarParaPapel<T extends Record<string, unknown>>(row: T, req: Request): Record<string, unknown> {
+  const base = podeVerFinanceiro(req) ? row : { ...row, repasse: null }
+  return prazosParaResposta(base)
 }
 
 async function enriquecer(
@@ -96,7 +107,7 @@ async function enriquecer(
   verFinanceiro: boolean,
 ): Promise<Enriquecida[]> {
   const pacienteIds = [...new Set(rows.map((r) => String(r['pacienteId'])))]
-  const medicoIds = [...new Set(rows.map((r) => String(r['medicoId'])))]
+  const medicoIds = [...new Set(rows.map((r) => String(r['medicoId'] ?? '')))]
   const cirurgiaIds = rows.map((r) => String(r['id']))
   const [pacientes, medicos, pendentes] = await Promise.all([
     tb_pacientes.find({ userId, id: { $in: pacienteIds } }).lean(),
@@ -109,10 +120,11 @@ async function enriquecer(
 
   return rows.map((r) => {
     const paciente = pacienteMap.get(String(r['pacienteId'])) as { nome?: string; convenio?: string | null } | undefined
-    const medico = medicoMap.get(String(r['medicoId'])) as { nome?: string } | undefined
+    const medico = medicoMap.get(String(r['medicoId'] ?? '')) as { nome?: string } | undefined
     const updatedAt = new Date(String(r['updatedAt'] ?? r['createdAt'] ?? Date.now()))
     const dataRealizacao = r['dataRealizacao'] ? new Date(String(r['dataRealizacao'])) : null
     const cobranca = String(r['cobranca'] ?? 'pendente')
+    const prazos = prazosParaResposta(r as Record<string, unknown>)
     return {
       id: String(r['id']),
       procedimento: String(r['procedimento'] ?? ''),
@@ -126,7 +138,7 @@ async function enriquecer(
       dataRealizacao,
       cobranca,
       pacienteId: String(r['pacienteId']),
-      medicoId: String(r['medicoId']),
+      medicoId: String(r['medicoId'] ?? ''),
       pacienteNome: paciente?.nome ?? '—',
       medicoNome: medico?.nome ?? '—',
       convenio: paciente?.convenio ?? null,
@@ -160,6 +172,15 @@ async function enriquecer(
       sangue: Array.isArray(r['sangue']) ? r['sangue'] : [],
       caixas: Array.isArray(r['caixas']) ? r['caixas'] : [],
       rascunho: Boolean(r['rascunho']),
+      dataEntrada: prazos.dataEntrada,
+      vencimentoHospital: prazos.vencimentoHospital,
+      vencimentoConvenio: prazos.vencimentoConvenio,
+      liminar: Boolean(r['liminar']),
+      parcial: Boolean(r['parcial']),
+      atrasoHospital: prazos.atrasoHospital,
+      atrasoConvenio: prazos.atrasoConvenio,
+      diasAtrasoHospital: prazos.diasAtrasoHospital,
+      diasAtrasoConvenio: prazos.diasAtrasoConvenio,
       semaforo: semaforo(cobranca, dataRealizacao),
       createdAt: new Date(String(r['createdAt'] ?? Date.now())),
       updatedAt,
@@ -168,12 +189,35 @@ async function enriquecer(
 }
 
 function baseFilter(userId: string, req: Request): Record<string, unknown> {
-  const filter: Record<string, unknown> = { userId, status: { $ne: 'cancelada' } }
+  const filter: Record<string, unknown> = {
+    userId,
+    ...filtroEscopoMedico(req),
+    status: { $ne: 'cancelada' },
+  }
   const medicoId = str(req.query['medicoId'])
   const hospital = str(req.query['hospital'])
-  if (medicoId) filter['medicoId'] = medicoId
+  // O escopo do médico é obrigatório e não pode ser sobrescrito por query string.
+  if (medicoId && authMedicoId(req) === null) filter['medicoId'] = medicoId
   if (hospital) filter['hospital'] = hospital
+  if (str(req.query['liminar']) === '1') filter['liminar'] = true
+  if (str(req.query['parcial']) === '1') filter['parcial'] = true
   return filter
+}
+
+function aplicarFiltrosLista(items: Enriquecida[], req: Request): Enriquecida[] {
+  let result = items
+  const atrasoHospital = str(req.query['atrasoHospital'])
+  const atrasoConvenio = str(req.query['atrasoConvenio'])
+  const liminar = str(req.query['liminar'])
+  const parcial = str(req.query['parcial'])
+  const vencimento = str(req.query['vencimento']) // 'hospital' | 'convenio' | 'todos'
+  if (atrasoHospital === '1') result = result.filter((i) => i.atrasoHospital)
+  if (atrasoConvenio === '1') result = result.filter((i) => i.atrasoConvenio)
+  if (liminar === '1') result = result.filter((i) => i.liminar)
+  if (parcial === '1') result = result.filter((i) => i.parcial)
+  if (vencimento === 'hospital') result = result.filter((i) => i.vencimentoHospital)
+  if (vencimento === 'convenio') result = result.filter((i) => i.vencimentoConvenio)
+  return result
 }
 
 export default class SolicitacaoController {
@@ -197,7 +241,8 @@ export default class SolicitacaoController {
       .limit(1000)
       .lean()) as unknown as Array<Record<string, unknown>>
 
-    let items = await enriquecer(userId, rows, req.auth?.type === 'admin')
+    let items = await enriquecer(userId, rows, podeVerFinanceiro(req))
+    items = aplicarFiltrosLista(items, req)
 
     const convenio = str(req.query['convenio']).toLowerCase()
     if (convenio) {
@@ -215,17 +260,19 @@ export default class SolicitacaoController {
     return sendData(res, items)
   }
 
-  /** GET /cirurgias/solicitacoes/resumo — contadores por status. */
+  /** GET /cirurgias/solicitacoes/resumo — contadores por status + indicadores da Visão Geral. */
   static async resumo(req: Request, res: Response): Promise<Response> {
     const userId = authUserId(req)
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
+    const escopo = filtroEscopoMedico(req)
 
     const counts = await tb_cirurgias.aggregate([
-      { $match: { userId, status: { $ne: 'cancelada' }, rascunho: { $ne: true } } },
+      { $match: { userId, ...escopo, status: { $ne: 'cancelada' }, rascunho: { $ne: true } } },
       { $group: { _id: '$solicitacao', total: { $sum: 1 } } },
     ])
     const canceladas = await tb_cirurgias.countDocuments({
       userId,
+      ...escopo,
       rascunho: { $ne: true },
       $or: [{ status: 'cancelada' }, { solicitacao: 'cancelada' }],
     })
@@ -246,11 +293,38 @@ export default class SolicitacaoController {
     limiteValidade.setDate(limiteValidade.getDate() + 15)
     const validadesVencendo = await tb_cirurgias.countDocuments({
       userId,
+      ...escopo,
       status: 'ativa',
       solicitacao: { $nin: ['realizada', 'faturada', 'cancelada'] },
       validadeAut: { $ne: null, $lte: limiteValidade },
     })
-    return sendData(res, { totais, total, validadesVencendo })
+
+    // Indicadores de prazo/flags (atraso no hospital/convênio, liminar, parcial).
+    const abertas = await tb_cirurgias
+      .find({ userId, ...escopo, rascunho: { $ne: true }, status: { $ne: 'cancelada' }, solicitacao: { $ne: 'cancelada' } })
+      .select({ solicitacao: 1, status: 1, rascunho: 1, vencimentoHospital: 1, vencimentoConvenio: 1, liminar: 1, parcial: 1 })
+      .lean()
+    let atrasoHospital = 0
+    let atrasoConvenio = 0
+    let liminar = 0
+    let parcial = 0
+    for (const row of abertas) {
+      const info = calcularAtrasos(row)
+      if (info.atrasoHospital) atrasoHospital += 1
+      if (info.atrasoConvenio) atrasoConvenio += 1
+      if (row.liminar) liminar += 1
+      if (row.parcial) parcial += 1
+    }
+
+    return sendData(res, {
+      totais,
+      total,
+      validadesVencendo,
+      atrasoHospital,
+      atrasoConvenio,
+      liminar,
+      parcial,
+    })
   }
 
   /**
@@ -282,9 +356,11 @@ export default class SolicitacaoController {
       patch['etapa'] = 'autorizacao'
     }
 
-    const updated = await tb_cirurgias.findOneAndUpdate({ id: cirurgiaId, userId }, { $set: patch }, { new: true }).lean()
+    const updated = await tb_cirurgias
+      .findOneAndUpdate({ id: cirurgiaId, userId, ...filtroEscopoMedico(req) }, { $set: patch }, { new: true })
+      .lean()
     if (!updated) return sendError(res, 404, 'Cirurgia não encontrada.')
-    await logEvolucao(userId, cirurgiaId, `Solicitação movida para ${solicitacao}.`)
+    await logEvolucao(userId, cirurgiaId, `Solicitação movida para ${solicitacao}.`, authSub(req))
     return sendData(res, sanitizarParaPapel(updated as unknown as Record<string, unknown>, req))
   }
 
@@ -297,9 +373,11 @@ export default class SolicitacaoController {
     if (!['pendente', 'faturada', 'paga', 'glosada'].includes(cobranca)) {
       return sendError(res, 400, 'Cobrança inválida.')
     }
-    const updated = await tb_cirurgias.findOneAndUpdate({ id: cirurgiaId, userId }, { $set: { cobranca } }, { new: true }).lean()
+    const updated = await tb_cirurgias
+      .findOneAndUpdate({ id: cirurgiaId, userId, ...filtroEscopoMedico(req) }, { $set: { cobranca } }, { new: true })
+      .lean()
     if (!updated) return sendError(res, 404, 'Cirurgia não encontrada.')
-    await logEvolucao(userId, cirurgiaId, `Cobrança alterada para ${cobranca}.`)
+    await logEvolucao(userId, cirurgiaId, `Cobrança alterada para ${cobranca}.`, authSub(req))
     return sendData(res, sanitizarParaPapel(updated as unknown as Record<string, unknown>, req))
   }
 
@@ -320,7 +398,7 @@ export default class SolicitacaoController {
       .limit(1000)
       .lean()) as unknown as Array<Record<string, unknown>>
 
-    let items = await enriquecer(userId, rows, req.auth?.type === 'admin')
+    let items = await enriquecer(userId, rows, podeVerFinanceiro(req))
     if (apenasAlertas) {
       const limite = new Date()
       limite.setDate(limite.getDate() - ALERTA_DIAS)
@@ -349,7 +427,7 @@ export default class SolicitacaoController {
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
 
     const rows = (await tb_cirurgias
-      .find({ userId, status: { $ne: 'cancelada' }, solicitacao: { $in: ['realizada', 'faturada'] } })
+      .find({ userId, ...filtroEscopoMedico(req), status: { $ne: 'cancelada' }, solicitacao: { $in: ['realizada', 'faturada'] } })
       .lean()) as unknown as Array<Record<string, unknown>>
 
     const limite = new Date()

@@ -5,6 +5,7 @@ import tb_pacientes from '../../domain/schemas/tb_pacientes.ts'
 import tb_medicos from '../../domain/schemas/tb_medicos.ts'
 import { buscarBloqueioDoMedico } from './bloqueioController.ts'
 import { authUserId, sendData, sendError, str } from '../../helpers/http.ts'
+import { cirurgiasDoEscopo, filtroEscopoMedico } from '../../helpers/escopo.ts'
 
 function parseDate(value: unknown): Date | null {
   if (typeof value !== 'string' || !value) return null
@@ -18,7 +19,13 @@ export default class AgendaController {
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
     const filter: Record<string, unknown> = { userId }
     const cirurgiaId = str(req.query['cirurgiaId'])
-    if (cirurgiaId) filter['cirurgiaId'] = cirurgiaId
+    const escopoIds = await cirurgiasDoEscopo(req, tb_cirurgias)
+    if (escopoIds !== null) {
+      if (cirurgiaId && !escopoIds.includes(cirurgiaId)) return sendData(res, [])
+      filter['cirurgiaId'] = cirurgiaId ? cirurgiaId : { $in: escopoIds }
+    } else if (cirurgiaId) {
+      filter['cirurgiaId'] = cirurgiaId
+    }
     const agendamentos = await tb_agendamentos.find(filter).sort({ data: 1 }).limit(1000).lean()
     const cirurgiaIds = [...new Set(agendamentos.map((a) => a.cirurgiaId))]
     const cirurgias = await tb_cirurgias
@@ -62,7 +69,7 @@ export default class AgendaController {
     if (!cirurgiaId) return sendError(res, 400, 'Informe a cirurgia.')
     if (!data) return sendError(res, 400, 'Data inválida.')
     // Regra de negócio: a cirurgia precisa pertencer ao mesmo usuário.
-    const cirurgia = await tb_cirurgias.findOne({ id: cirurgiaId, userId }).lean()
+    const cirurgia = await tb_cirurgias.findOne({ id: cirurgiaId, userId, ...filtroEscopoMedico(req) }).lean()
     if (!cirurgia) return sendError(res, 400, 'Cirurgia não encontrada.')
     // Regra de negócio: bloqueio do médico (por médico + período) recusa o agendamento.
     const bloqueio = await buscarBloqueioDoMedico(userId, cirurgia.medicoId, data)
@@ -92,8 +99,11 @@ export default class AgendaController {
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
     const status = str(req.body?.['status'])
     if (!['agendado', 'realizado', 'cancelado'].includes(status)) return sendError(res, 400, 'Status inválido.')
+    const escopoIds = await cirurgiasDoEscopo(req, tb_cirurgias)
+    const filtroAg: Record<string, unknown> = { id: str(req.params['agendamentoId']), userId }
+    if (escopoIds !== null) filtroAg['cirurgiaId'] = { $in: escopoIds }
     const updated = await tb_agendamentos
-      .findOneAndUpdate({ id: str(req.params['agendamentoId']), userId }, { $set: { status } }, { new: true })
+      .findOneAndUpdate(filtroAg, { $set: { status } }, { new: true })
       .lean()
     if (!updated) return sendError(res, 404, 'Agendamento não encontrado.')
     return sendData(res, updated)
@@ -102,7 +112,10 @@ export default class AgendaController {
   static async remove(req: Request, res: Response): Promise<Response> {
     const userId = authUserId(req)
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
-    const removed = await tb_agendamentos.findOneAndDelete({ id: str(req.params['agendamentoId']), userId }).lean()
+    const escopoIds = await cirurgiasDoEscopo(req, tb_cirurgias)
+    const filtroAg: Record<string, unknown> = { id: str(req.params['agendamentoId']), userId }
+    if (escopoIds !== null) filtroAg['cirurgiaId'] = { $in: escopoIds }
+    const removed = await tb_agendamentos.findOneAndDelete(filtroAg).lean()
     if (!removed) return sendError(res, 404, 'Agendamento não encontrado.')
     return sendData(res, { message: 'Agendamento removido.' })
   }

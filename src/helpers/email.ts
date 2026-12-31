@@ -133,3 +133,47 @@ export async function sendEmailVerificationEmail(
   await transport.sendMail({ from: env.SMTP_FROM, to, subject, html })
   return { delivered: true }
 }
+
+function twoFactorHtml(name: string, code: string): string {
+  return `
+  <div style="font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:32px;color:#0f172a">
+    <div style="font-size:20px;font-weight:700;color:#17254a;margin-bottom:24px">MM Gestão Médica</div>
+    <h1 style="font-size:22px;margin:0 0 12px">Seu código de acesso</h1>
+    <p style="font-size:14px;line-height:1.6;color:#475569">
+      Olá, ${name}. Use o código abaixo para concluir seu acesso à plataforma.
+      Ele vale por 10 minutos e só pode ser usado uma vez.
+    </p>
+    <p style="margin:28px 0;font-size:32px;font-weight:700;letter-spacing:8px;color:#17254a">${code}</p>
+    <p style="font-size:12px;color:#94a3b8">
+      Se você não tentou entrar agora, ignore este e-mail e avise o administrador.
+    </p>
+  </div>`
+}
+
+/** Envia o código de verificação em duas etapas (6 dígitos). */
+export async function send2faEmail(
+  to: string,
+  name: string,
+  code: string,
+): Promise<{ delivered: boolean }> {
+  const subject = `${code} é seu código de acesso — MM Gestão Médica`
+  const html = twoFactorHtml(name, code)
+
+  if (hasResend()) {
+    await sendWithResend(to, subject, html)
+    return { delivered: true }
+  }
+
+  const transport = getTransport()
+
+  if (!transport) {
+    // Sem provedor configurado: em desenvolvimento o código aparece no log e na resposta.
+    if (!isProduction) {
+      console.log(`[2FA] ${to} -> ${code}`)
+    }
+    return { delivered: false }
+  }
+
+  await transport.sendMail({ from: env.SMTP_FROM, to, subject, html })
+  return { delivered: true }
+}

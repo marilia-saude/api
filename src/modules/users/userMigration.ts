@@ -21,7 +21,14 @@ export async function migrateUserTypes(): Promise<void> {
   for (const user of users) {
     const legacy = String(user['role'] ?? '').toLowerCase()
     const rawType = String(user['type'] ?? '').toLowerCase()
-    const type = rawType === 'admin' || rawType === 'assistent' ? rawType : rawType === 'user' ? 'user' : legacy === 'admin' || legacy === 'assistent' ? legacy : 'user'
+    const type =
+      rawType === 'admin' || rawType === 'assistent' || rawType === 'medico'
+        ? rawType
+        : rawType === 'user'
+          ? 'user'
+          : legacy === 'admin' || legacy === 'assistent' || legacy === 'medico'
+            ? legacy
+            : 'user'
 
     const patch: Record<string, unknown> = {}
     if (user['type'] !== type) patch['type'] = type
@@ -52,6 +59,38 @@ export async function migrateUserTypes(): Promise<void> {
   )
   if (legacy.modifiedCount > 0) {
     console.log(`[usuarios] ${legacy.modifiedCount} conta(s) antiga(s) marcada(s) como e-mail confirmado.`)
+  }
+
+  // Verificação em duas etapas passa a valer para todas as contas existentes.
+  const twoFactor = await tb_users.collection.updateMany(
+    { twoFactorEnabled: { $exists: false } },
+    { $set: { twoFactorEnabled: true } },
+  )
+  if (twoFactor.modifiedCount > 0) {
+    console.log(`[usuarios] ${twoFactor.modifiedCount} conta(s) migrada(s) com verificação em duas etapas ativa.`)
+  }
+
+  // Contas de funcionários criadas antes do isolamento por tenant passam a
+  // pertencer ao único administrador da base (escritório com um só admin).
+  const admins = await tb_users.collection
+    .find({ type: 'admin', $or: [{ ownerUserId: null }, { ownerUserId: { $exists: false } }] })
+    .project({ id: 1 })
+    .toArray()
+  if (admins.length === 1) {
+    const adminId = String(admins[0]?.['id'] ?? '')
+    if (adminId) {
+      const children = await tb_users.collection.updateMany(
+        {
+          id: { $ne: adminId },
+          type: { $ne: 'admin' },
+          $or: [{ ownerUserId: null }, { ownerUserId: { $exists: false } }],
+        },
+        { $set: { ownerUserId: adminId } },
+      )
+      if (children.modifiedCount > 0) {
+        console.log(`[usuarios] ${children.modifiedCount} conta(s) vinculada(s) ao administrador da base.`)
+      }
+    }
   }
 }
 
