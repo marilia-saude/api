@@ -5,7 +5,7 @@ import mongoose from '../../providers/mongoose.ts'
  * Controle dos arquivos hospedados na Bunny Storage.
  *
  * O objeto é salvo em:
- *   <ENVIRONMENT>/<medicoId>/<pacienteId>/<id>.<extensao>
+ *   <ENVIRONMENT>/<medicoId|sem-medico>/<pacienteId>/<id>.<extensao>
  * onde <id> é um identificador alfanumérico aleatório de 16 caracteres.
  * O nome original fica só no banco (nomeOriginal) para exibição/download.
  */
@@ -15,6 +15,8 @@ export interface IArquivo {
   ambiente: string
   medicoId: string
   pacienteId: string
+  /** Onde o conteúdo está guardado: Bunny Storage ou banco (fallback). */
+  storage: 'bunny' | 'local'
   prontuarioId: string | null
   cirurgiaId: string | null
   tipo: string
@@ -42,7 +44,9 @@ const tb_arquivos = mongoose.model<IArquivo>(
       id: { type: String, required: true, unique: true, length: 16 },
       userId: { type: String, required: true, index: true },
       ambiente: { type: String, required: true, uppercase: true, trim: true, index: true },
-      medicoId: { type: String, required: true, index: true },
+      // Opcional: o formulário reduzido permite solicitação sem médico.
+      medicoId: { type: String, default: '', index: true },
+      storage: { type: String, enum: ['bunny', 'local'], default: 'bunny' },
       pacienteId: { type: String, required: true, index: true },
       prontuarioId: { type: String, default: null, trim: true, index: true },
       cirurgiaId: { type: String, default: null, trim: true, index: true },
@@ -55,8 +59,8 @@ const tb_arquivos = mongoose.model<IArquivo>(
       data: { type: Date, required: true, index: true },
       observacoes: { type: String, default: null },
       path: { type: String, required: true, unique: true },
-      cdnUrl: { type: String, required: true },
-      directUrl: { type: String, required: true },
+      cdnUrl: { type: String, default: '' },
+      directUrl: { type: String, default: '' },
     },
     { timestamps: true },
   ),

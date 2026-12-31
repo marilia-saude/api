@@ -55,6 +55,7 @@ async function main(): Promise<void> {
     evolucoesModule,
     lancamentosModule,
     filesModule,
+    filesContentModule,
     prazosModule,
     http,
   ] = await Promise.all([
@@ -74,6 +75,7 @@ async function main(): Promise<void> {
     import('../src/domain/schemas/tb_evolucoes.ts'),
     import('../src/domain/schemas/tb_lancamentos.ts'),
     import('../src/domain/schemas/tb_arquivos.ts'),
+    import('../src/domain/schemas/tb_arquivos_conteudo.ts'),
     import('../src/helpers/prazos.ts'),
     import('node:http'),
   ])
@@ -93,6 +95,7 @@ async function main(): Promise<void> {
   const tb_evolucoes = evolucoesModule.default
   const tb_lancamentos = lancamentosModule.default
   const tb_arquivos = filesModule.default
+  const tb_arquivos_conteudo = filesContentModule.default
   const { addBusinessDays, isoDateOnly, parseDateOnly, todayDateOnly } = prazosModule
 
   const server: Server = http.createServer(app)
@@ -496,6 +499,65 @@ async function main(): Promise<void> {
     assert.ok(cirurgiaMin.body.data.vencimentoHospital)
     assert.ok(cirurgiaMin.body.data.vencimentoConvenio)
     console.log('   OK: envio exige só hospital + dados essenciais do paciente; demais campos opcionais.')
+
+    // Filtro por data de cadastro + ordenação (médicos e pacientes).
+    const hojeIso = new Date().toISOString().slice(0, 10)
+    const medHoje = await request('GET', `/medicos${qs({ dataInicio: hojeIso, dataFim: hojeIso })}`, undefined, adminToken)
+    assert.equal(medHoje.status, 200, JSON.stringify(medHoje.body))
+    assert.ok((medHoje.body.data as Array<Record<string, any>>).some((m) => m.id === medicoAId))
+    const medAntigo = await request('GET', `/medicos${qs({ dataFim: '2000-01-01' })}`, undefined, adminToken)
+    assert.equal(medAntigo.status, 200)
+    assert.equal((medAntigo.body.data as Array<Record<string, any>>).length, 0)
+    const medRecentes = await request('GET', `/medicos${qs({ sort: 'recentes' })}`, undefined, adminToken)
+    assert.equal(medRecentes.status, 200)
+    const pacHoje = await request('GET', `/pacientes${qs({ dataInicio: hojeIso, dataFim: hojeIso })}`, undefined, adminToken)
+    assert.equal(pacHoje.status, 200, JSON.stringify(pacHoje.body))
+    assert.ok((pacHoje.body.data as Array<Record<string, any>>).some((p) => p.id === pacienteMinId))
+    const pacAntigo = await request('GET', `/pacientes${qs({ dataFim: '2000-01-01' })}`, undefined, adminToken)
+    assert.equal(pacAntigo.status, 200)
+    assert.equal((pacAntigo.body.data as Array<Record<string, any>>).length, 0)
+    const pacRecentes = await request('GET', `/pacientes${qs({ sort: 'recentes' })}`, undefined, adminToken)
+    assert.equal(pacRecentes.status, 200)
+    assert.ok((pacRecentes.body.data as Array<Record<string, any>>).length > 0)
+    console.log('   OK: médicos e pacientes aceitam filtro por data de cadastro e ordenação (além de A–Z).')
+
+    // Anexo sem médico (solicitação com médico opcional) precisa passar da validação.
+    const uploadSemMedico = await request(
+      'POST',
+      '/arquivos',
+      {
+        base64: Buffer.from('%PDF-1.4 teste sem medico').toString('base64'),
+        nomeOriginal: 'teste-sem-medico.pdf',
+        tipo: 'EXAME',
+        pacienteId: pacienteMinId,
+      },
+      adminToken,
+    )
+    assert.equal(
+      uploadSemMedico.status,
+      201,
+      `upload de PDF sem médico deveria funcionar: ${uploadSemMedico.status} ${JSON.stringify(uploadSemMedico.body)}`,
+    )
+    assert.ok(!uploadSemMedico.body.data.medicoId, 'anexo sem médico fica com médico vazio')
+    const downloadSemMedico = await fetch(`${baseUrl}/arquivos/${uploadSemMedico.body.data.id}/download?inline=1`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    })
+    assert.equal(downloadSemMedico.status, 200)
+    assert.match(String(downloadSemMedico.headers.get('content-disposition') ?? ''), /^inline;/)
+    const bytes = Buffer.from(await downloadSemMedico.arrayBuffer())
+    assert.ok(bytes.toString('utf8').startsWith('%PDF-1.4'), 'conteúdo baixado deve ser o PDF enviado')
+    const uploadSemPaciente = await request(
+      'POST',
+      '/arquivos',
+      {
+        base64: Buffer.from('%PDF-1.4 teste').toString('base64'),
+        nomeOriginal: 'teste-sem-paciente.pdf',
+        tipo: 'EXAME',
+      },
+      adminToken,
+    )
+    assert.equal(uploadSemPaciente.status, 400, JSON.stringify(uploadSemPaciente.body))
+    console.log('   OK: anexo PDF sem médico (e sem paciente devolve 400) — médico deixou de bloquear o upload.')
 
     // ------------------------------------------------------------------
     console.log('5) Datas em dias úteis, vencimentos editáveis, atrasos, liminar/parcial e filtros...')
@@ -1032,6 +1094,7 @@ async function main(): Promise<void> {
         await tb_devices.deleteMany({ $or: [{ userId: { $in: tenantIds } }, { userAccountId: { $in: allIds } }] })
         await Promise.all([
           tb_arquivos.deleteMany({ userId: { $in: tenantIds } }),
+          tb_arquivos_conteudo.deleteMany({ userId: { $in: tenantIds } }),
           tb_relatorios.deleteMany({ userId: { $in: tenantIds } }),
           tb_lancamentos.deleteMany({ userId: { $in: tenantIds } }),
           tb_bloqueios.deleteMany({ userId: { $in: tenantIds } }),

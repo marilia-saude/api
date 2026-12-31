@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import type { Request, Response } from 'express'
 import tb_arquivos from '../../domain/schemas/tb_arquivos.ts'
+import tb_arquivos_conteudo from '../../domain/schemas/tb_arquivos_conteudo.ts'
 import tb_medicos from '../../domain/schemas/tb_medicos.ts'
 import tb_pacientes from '../../domain/schemas/tb_pacientes.ts'
 import tb_cirurgias from '../../domain/schemas/tb_cirurgias.ts'
@@ -167,6 +168,20 @@ async function generateFileId(): Promise<string> {
   throw new Error('Não foi possível gerar um identificador único para o arquivo.')
 }
 
+function bufferFromDb(value: unknown): Buffer {
+  if (Buffer.isBuffer(value)) return value
+  if (value && typeof value === 'object') {
+    const bin = value as { buffer?: ArrayBuffer; value?: () => unknown }
+    if (bin.buffer instanceof ArrayBuffer) return Buffer.from(bin.buffer)
+    if (typeof bin.value === 'function') {
+      const v = bin.value()
+      if (Buffer.isBuffer(v)) return v
+      if (typeof v === 'string') return Buffer.from(v, 'binary')
+    }
+  }
+  return Buffer.from(value as ArrayBuffer)
+}
+
 function buildStoragePath(
   ambiente: string,
   medicoId: string,
@@ -174,7 +189,8 @@ function buildStoragePath(
   fileId: string,
   ext: string,
 ): string {
-  return sanitizePath(`${ambiente}/${medicoId}/${pacienteId}/${fileId}.${ext}`)
+  // Solicitações sem médico são válidas (médico opcional no formulário).
+  return sanitizePath(`${ambiente}/${medicoId || 'sem-medico'}/${pacienteId}/${fileId}.${ext}`)
 }
 
 async function validateDoctorPatient(
@@ -183,16 +199,16 @@ async function validateDoctorPatient(
   pacienteId: string,
   escopoMedicoId: string | null = null,
 ): Promise<string | null> {
-  if (!medicoId) return 'Informe o médico.'
+  // Médico é opcional na solicitação; quando informado precisa existir no tenant.
   if (!pacienteId) return 'Informe o paciente.'
-  const [medico, paciente] = await Promise.all([
-    tb_medicos.exists({ id: medicoId, userId }),
-    tb_pacientes.exists({ id: pacienteId, userId }),
-  ])
-  if (!medico) return 'Médico não encontrado.'
+  const paciente = await tb_pacientes.exists({ id: pacienteId, userId })
   if (!paciente) return 'Paciente não encontrado.'
+  if (medicoId) {
+    const medico = await tb_medicos.exists({ id: medicoId, userId })
+    if (!medico) return 'Médico não encontrado.'
+  }
   if (escopoMedicoId !== null) {
-    if (medicoId !== escopoMedicoId) return 'Arquivo não pertence aos seus processos.'
+    if (medicoId && medicoId !== escopoMedicoId) return 'Arquivo não pertence aos seus processos.'
     const pacienteOk =
       (await tb_pacientes.exists({ id: pacienteId, userId, medicoId: escopoMedicoId })) ||
       (await tb_cirurgias.exists({ userId, medicoId: escopoMedicoId, pacienteId }))
@@ -354,9 +370,6 @@ export default class ArquivoController {
   static async upload(req: Request, res: Response): Promise<Response> {
     const userId = authUserId(req)
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
-    if (!isBunnyConfigured()) {
-      return sendError(res, 503, 'Armazenamento de arquivos não configurado (Bunny).')
-    }
 
     const body = bodyOf(req)
     const base64Raw = typeof body['base64'] === 'string' ? body['base64'] : ''
@@ -419,14 +432,23 @@ export default class ArquivoController {
 
     const ambiente = currentEnvironment()
     const id = await generateFileId()
-    const path = buildStoragePath(ambiente, medicoId, pacienteId, id, extensao)
+    const bunnyPath = buildStoragePath(ambiente, medicoId, pacienteId, id, extensao)
 
-    let uploaded
-    try {
-      uploaded = await uploadBuffer(path, data, contentType)
-    } catch (error) {
-      return sendError(res, 502, error instanceof Error ? error.message : 'Falha ao enviar o arquivo.')
+    // Tenta a Bunny Storage; se não estiver configurada ou recusar a credencial,
+    // guarda o conteúdo no banco para o anexo funcionar mesmo sem o storage externo.
+    let uploaded: { cdnUrl: string; directUrl: string } | null = null
+    if (isBunnyConfigured()) {
+      try {
+        uploaded = await uploadBuffer(bunnyPath, data, contentType)
+      } catch (error) {
+        console.warn(
+          '[arquivos] Bunny indisponível; salvando conteúdo no banco:',
+          error instanceof Error ? error.message : error,
+        )
+      }
     }
+    const storage: 'bunny' | 'local' = uploaded ? 'bunny' : 'local'
+    const path = storage === 'bunny' ? bunnyPath : `local/${ambiente}/${id}.${extensao}`
 
     try {
       const created = await tb_arquivos.create({
@@ -445,13 +467,18 @@ export default class ArquivoController {
         hospital: hospital.value,
         data: dataDocumento,
         observacoes: observacoes.value,
+        storage,
         path,
-        cdnUrl: uploaded.cdnUrl,
-        directUrl: uploaded.directUrl,
+        cdnUrl: uploaded?.cdnUrl ?? '',
+        directUrl: uploaded?.directUrl ?? '',
       })
+      if (storage === 'local') {
+        await tb_arquivos_conteudo.create({ arquivoId: id, userId, data, contentType })
+      }
       return sendData(res, created.toObject(), 201)
     } catch (error) {
-      await deleteObject(path).catch(() => undefined)
+      if (storage === 'bunny') await deleteObject(path).catch(() => undefined)
+      else await tb_arquivos_conteudo.deleteOne({ arquivoId: id }).catch(() => undefined)
       throw error
     }
   }
@@ -460,21 +487,31 @@ export default class ArquivoController {
   static async download(req: Request, res: Response): Promise<Response> {
     const userId = authUserId(req)
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
-    if (!isBunnyConfigured()) {
-      return sendError(res, 503, 'Armazenamento de arquivos não configurado (Bunny).')
-    }
     const id = str(req.params['id'])
     const arquivo = await tb_arquivos.findOne({ id, userId, ...escopoArquivo(req) }).lean()
     if (!arquivo) return sendError(res, 404, 'Arquivo não encontrado.')
 
     try {
-      const { data, contentType } = await downloadBuffer(arquivo.path)
+      let data: Buffer
+      let contentType = arquivo.contentType
+      if (arquivo.storage === 'local') {
+        const conteudo = await tb_arquivos_conteudo.findOne({ arquivoId: id, userId }).lean()
+        if (!conteudo) return sendError(res, 404, 'Arquivo não encontrado.')
+        data = bufferFromDb(conteudo.data)
+        contentType = conteudo.contentType || contentType
+      } else {
+        if (!isBunnyConfigured()) return sendError(res, 503, 'Armazenamento de arquivos não configurado (Bunny).')
+        const baixado = await downloadBuffer(arquivo.path)
+        data = baixado.data
+        contentType = arquivo.contentType || baixado.contentType
+      }
+      const inline = str(req.query['inline']) === '1'
       const asciiName = arquivo.nomeOriginal.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_')
-      res.setHeader('Content-Type', arquivo.contentType || contentType)
+      res.setHeader('Content-Type', contentType)
       res.setHeader('Content-Length', String(data.length))
       res.setHeader(
         'Content-Disposition',
-        `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(arquivo.nomeOriginal)}`,
+        `${inline ? 'inline' : 'attachment'}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(arquivo.nomeOriginal)}`,
       )
       res.setHeader('Cache-Control', 'private, no-store')
       return res.status(200).send(data)
@@ -492,9 +529,6 @@ export default class ArquivoController {
   static async update(req: Request, res: Response): Promise<Response> {
     const userId = authUserId(req)
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
-    if (!isBunnyConfigured()) {
-      return sendError(res, 503, 'Armazenamento de arquivos não configurado (Bunny).')
-    }
     const id = str(req.params['id'])
     const arquivo = await tb_arquivos.findOne({ id, userId, ...escopoArquivo(req) }).lean()
     if (!arquivo) return sendError(res, 404, 'Arquivo não encontrado.')
@@ -605,30 +639,58 @@ export default class ArquivoController {
 
     try {
       if (newData) {
-        const uploaded = await uploadBuffer(newPath, newData, contentTypeFinal)
+        const eraLocal = arquivo.storage === 'local'
+        let uploaded: { cdnUrl: string; directUrl: string } | null = null
+        if (!eraLocal && isBunnyConfigured()) {
+          try {
+            uploaded = await uploadBuffer(newPath, newData, contentTypeFinal)
+          } catch (error) {
+            console.warn('[arquivos] Bunny indisponível; atualizando conteúdo no banco:', error instanceof Error ? error.message : error)
+          }
+        }
+        const vaiParaLocal = eraLocal || !uploaded
+        if (vaiParaLocal) {
+          await tb_arquivos_conteudo.findOneAndUpdate(
+            { arquivoId: arquivo.id, userId },
+            { $set: { data: newData, contentType: contentTypeFinal } },
+            { upsert: true, returnDocument: 'after' },
+          )
+        }
         const updated = await tb_arquivos
           .findOneAndUpdate(
             { id, userId, ...escopoArquivo(req) },
             {
               $set: {
                 ...patch,
-                path: newPath,
-                cdnUrl: uploaded.cdnUrl,
-                directUrl: uploaded.directUrl,
+                storage: vaiParaLocal ? 'local' : 'bunny',
+                path: vaiParaLocal ? `local/${arquivo.ambiente}/${arquivo.id}.${extensao}` : newPath,
+                cdnUrl: uploaded?.cdnUrl ?? '',
+                directUrl: uploaded?.directUrl ?? '',
               },
             },
             { returnDocument: 'after' },
           )
           .lean()
-        if (!updated) {
-          if (pathChanged) await deleteObject(newPath).catch(() => undefined)
-          return sendError(res, 404, 'Arquivo não encontrado.')
-        }
-        if (pathChanged) {
+        if (!updated) return sendError(res, 404, 'Arquivo não encontrado.')
+        if (!eraLocal && vaiParaLocal) {
+          await deleteObject(arquivo.path).catch(() => undefined)
+        } else if (!vaiParaLocal && pathChanged) {
           await deleteObject(arquivo.path).catch((error) => {
             console.error('[arquivos] falha ao remover objeto antigo após troca:', error)
           })
         }
+        return sendData(res, updated)
+      }
+
+      if (arquivo.storage === 'local') {
+        const updated = await tb_arquivos
+          .findOneAndUpdate(
+            { id, userId, ...escopoArquivo(req) },
+            { $set: { ...patch, contentType: contentTypeFinal, extensao } },
+            { returnDocument: 'after' },
+          )
+          .lean()
+        if (!updated) return sendError(res, 404, 'Arquivo não encontrado.')
         return sendData(res, updated)
       }
 
@@ -678,19 +740,20 @@ export default class ArquivoController {
   static async remove(req: Request, res: Response): Promise<Response> {
     const userId = authUserId(req)
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
-    if (!isBunnyConfigured()) {
-      return sendError(res, 503, 'Armazenamento de arquivos não configurado (Bunny).')
-    }
     const id = str(req.params['id'])
     const arquivo = await tb_arquivos.findOne({ id, userId, ...escopoArquivo(req) }).lean()
     if (!arquivo) return sendError(res, 404, 'Arquivo não encontrado.')
 
-    try {
-      await deleteObject(arquivo.path)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Falha ao excluir o arquivo.'
-      // Se o objeto já não existe na Bunny, ainda removemos o registro órfão.
-      if (!/não encontrado/i.test(message)) return sendError(res, 502, message)
+    if (arquivo.storage === 'local') {
+      await tb_arquivos_conteudo.deleteOne({ arquivoId: arquivo.id, userId })
+    } else if (isBunnyConfigured()) {
+      try {
+        await deleteObject(arquivo.path)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Falha ao excluir o arquivo.'
+        // Se o objeto já não existe na Bunny, ainda removemos o registro órfão.
+        if (!/não encontrado/i.test(message)) return sendError(res, 502, message)
+      }
     }
 
     await tb_arquivos.deleteOne({ id, userId, ...escopoArquivo(req) })
@@ -698,8 +761,8 @@ export default class ArquivoController {
       message: 'Arquivo excluído.',
       id: arquivo.id,
       path: arquivo.path,
-      cdnUrl: buildBunnyCdnUrl(arquivo.path),
-      directUrl: buildBunnyStorageUrl(arquivo.path),
+      cdnUrl: arquivo.storage === 'local' ? '' : buildBunnyCdnUrl(arquivo.path),
+      directUrl: arquivo.storage === 'local' ? '' : buildBunnyStorageUrl(arquivo.path),
     })
   }
 }
