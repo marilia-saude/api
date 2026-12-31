@@ -7,7 +7,6 @@ import tb_devices, { type DeviceStatus, type IDevice } from '../../domain/schema
 import tb_categories from '../../domain/schemas/tb_categories.ts'
 import {
   isEmailConfigured,
-  send2faEmail,
   sendEmailVerificationEmail,
   sendPasswordResetEmail,
 } from '../../helpers/email.ts'
@@ -135,10 +134,6 @@ function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex')
 }
 
-function hashTwoFactorCode(userId: string, code: string): string {
-  return hashToken(`${userId}:${code}`)
-}
-
 /** Cria/atualiza o dispositivo e decide se a sessão pode ser emitida. */
 async function authorizeDevice(user: UserRecord, input: DeviceInput): Promise<IDevice> {
   const type = normalizeAccessType(user.type ?? user.role)
@@ -219,14 +214,6 @@ export interface AuthResult {
   user: PublicUser
 }
 
-export interface TwoFactorChallenge {
-  requires2fa: true
-  email: string
-  message: string
-  /** Somente em desenvolvimento, sem provedor de e-mail configurado. */
-  devCode?: string
-}
-
 export interface RegisterResult {
   user: PublicUser
   message: string
@@ -237,8 +224,6 @@ export interface RegisterResult {
 }
 
 const VERIFICATION_TTL_MS = 30 * 60 * 1000
-const TWO_FACTOR_TTL_MS = 10 * 60 * 1000
-const TWO_FACTOR_MAX_ATTEMPTS = 5
 
 function buildVerificationUrl(token: string): string {
   return `${env.APP_URL.replace(/\/$/, '')}/validate?token=${token}`
@@ -393,8 +378,9 @@ export default class AuthService {
   }
 
   /**
-   * Etapa 1 do login: valida e-mail/senha e envia o código de 6 dígitos.
-   * Nenhum token é emitido antes da etapa 2 (código) e da autorização do dispositivo.
+   * Login direto: valida e-mail/senha e verifica o dispositivo autorizado.
+   * A verificação em duas etapas por e-mail foi removida a pedido da cliente
+   * (o escritório não possui serviço de envio de e-mail contratado).
    */
   static async login(input: {
     email: string
@@ -402,7 +388,7 @@ export default class AuthService {
     deviceId?: string
     deviceName?: string
     userAgent?: string
-  }): Promise<AuthResult | TwoFactorChallenge> {
+  }): Promise<AuthResult> {
     const email = input.email.toLowerCase().trim()
     const found = await tb_users.findOne({ email }).lean()
     if (!found) throw new Error('E-mail ou senha incorretos.')
@@ -441,141 +427,6 @@ export default class AuthService {
       await tb_users.collection.updateOne({ id: user.id }, { $set: patch })
       user.type = 'admin'
       user.plan = promotedPlan
-    }
-
-    const deviceInput: DeviceInput = {
-      deviceId: input.deviceId,
-      deviceName: input.deviceName,
-      userAgent: input.userAgent,
-    }
-
-    // Contas com a verificação em duas etapas desligada vão direto para a
-    // verificação do dispositivo (mantém compatibilidade com contas antigas).
-    if (user.twoFactorEnabled === false) {
-      const device = await authorizeDevice(user, deviceInput)
-      return issueSession(user, device)
-    }
-
-    const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0')
-    await tb_users.updateOne(
-      { id: user.id },
-      {
-        $set: {
-          twoFactorCodeHash: hashTwoFactorCode(user.id, code),
-          twoFactorExpiresAt: new Date(Date.now() + TWO_FACTOR_TTL_MS),
-          twoFactorAttempts: 0,
-        },
-      },
-    )
-
-    let delivered = false
-    try {
-      const result = await send2faEmail(user.email, user.name, code)
-      delivered = result.delivered
-    } catch (error) {
-      console.error('[2FA] falha ao enviar código:', error)
-      throw new Error('Não foi possível enviar o código de verificação agora. Tente novamente em instantes.')
-    }
-
-    return {
-      requires2fa: true,
-      email: user.email,
-      message: delivered
-        ? 'Enviamos um código de 6 dígitos para o seu e-mail.'
-        : 'Enviamos um código de 6 dígitos para o seu e-mail.',
-      ...(delivered || isProduction ? {} : { devCode: code }),
-    }
-  }
-
-  /** Etapa 2 do login: confere o código, verifica o dispositivo e emite o token. */
-  static async login2fa(input: {
-    email: string
-    code: string
-    deviceId?: string
-    deviceName?: string
-    userAgent?: string
-  }): Promise<AuthResult> {
-    const email = input.email.toLowerCase().trim()
-    const code = input.code.replace(/\D/g, '')
-    if (code.length !== 6) throw new Error('Informe o código de 6 dígitos enviado por e-mail.')
-
-    // Resposta idêntica para e-mail inexistente, código inexistente/expirado/errado
-    // ou bloqueado: não revela se a conta existe nem o status antes do código válido.
-    const invalidCode = () =>
-      new AccessError(
-        400,
-        'Código inválido ou expirado. Volte e solicite um novo código.',
-        'TWO_FACTOR_INVALID',
-      )
-
-    const found = await tb_users.findOne({ email }).lean()
-    if (!found) throw invalidCode()
-
-    const user = found as unknown as UserRecord
-    const storedHash = user.twoFactorCodeHash ?? null
-    const expiresAt = user.twoFactorExpiresAt ? new Date(user.twoFactorExpiresAt) : null
-    if (!storedHash || !expiresAt || expiresAt.getTime() <= Date.now()) {
-      if (storedHash || expiresAt) {
-        await tb_users.updateOne(
-          { id: user.id },
-          { $set: { twoFactorCodeHash: null, twoFactorExpiresAt: null, twoFactorAttempts: 0 } },
-        )
-      }
-      throw invalidCode()
-    }
-
-    if ((user.twoFactorAttempts ?? 0) >= TWO_FACTOR_MAX_ATTEMPTS) {
-      await tb_users.updateOne(
-        { id: user.id },
-        { $set: { twoFactorCodeHash: null, twoFactorExpiresAt: null, twoFactorAttempts: 0 } },
-      )
-      throw invalidCode()
-    }
-
-    const expected = Buffer.from(storedHash, 'hex')
-    const received = Buffer.from(hashTwoFactorCode(user.id, code), 'hex')
-    const ok = expected.length === received.length && crypto.timingSafeEqual(expected, received)
-    if (!ok) {
-      // Incremento atômico condicional: não passa do limite nem em chamadas concorrentes.
-      const bumped = await tb_users
-        .findOneAndUpdate(
-          { id: user.id, twoFactorCodeHash: storedHash, twoFactorAttempts: { $lt: TWO_FACTOR_MAX_ATTEMPTS } },
-          { $inc: { twoFactorAttempts: 1 } },
-          { returnDocument: 'after' },
-        )
-        .lean()
-      if (bumped && (bumped.twoFactorAttempts ?? 0) >= TWO_FACTOR_MAX_ATTEMPTS) {
-        await tb_users.updateOne(
-          { id: user.id },
-          { $set: { twoFactorCodeHash: null, twoFactorExpiresAt: null, twoFactorAttempts: 0 } },
-        )
-      }
-      throw invalidCode()
-    }
-
-    // Consome o código atomicamente (uso único mesmo com requisições simultâneas).
-    const consumed = await tb_users
-      .findOneAndUpdate(
-        {
-          id: user.id,
-          twoFactorCodeHash: storedHash,
-          twoFactorExpiresAt: { $gt: new Date() },
-        },
-        { $set: { twoFactorCodeHash: null, twoFactorExpiresAt: null, twoFactorAttempts: 0 } },
-        { returnDocument: 'after' },
-      )
-      .lean()
-    if (!consumed) throw invalidCode()
-
-    // Status/verificação só são revelados depois de um código válido.
-    if (consumed.status === 'blocked') {
-      throw new AccessError(403, 'Conta bloqueada. Fale com o suporte.', 'ACCOUNT_BLOCKED')
-    }
-    if (consumed.status === 'inactive') {
-      throw new AccessError(403, 'Sua conta está inativa. Fale com o suporte.', 'ACCOUNT_INACTIVE')
-    }
-    if (consumed.emailVerified === false) {
-      throw new AccessError(403, 'Confirme seu e-mail para entrar.', 'EMAIL_NOT_VERIFIED', { email: consumed.email })
     }
 
     const device = await authorizeDevice(user, {

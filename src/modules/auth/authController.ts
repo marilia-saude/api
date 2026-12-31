@@ -57,23 +57,6 @@ export default class AuthController {
     }
   }
 
-  /** POST /auth/login/2fa — segunda etapa: código de 6 dígitos + autorização do dispositivo. */
-  static async login2fa(req: Request, res: Response): Promise<Response> {
-    const email = str(req.body['email'])
-    const code = str(req.body['code'])
-    if (!isEmail(email)) return sendError(res, 400, 'Informe um e-mail válido.')
-    if (!/^\d{6}$/.test(code.replace(/\D/g, ''))) {
-      return sendError(res, 400, 'Informe o código de 6 dígitos enviado por e-mail.')
-    }
-
-    try {
-      const result = await AuthService.login2fa({ email, code, ...deviceFromRequest(req) })
-      return sendData(res, result)
-    } catch (error: unknown) {
-      return sendAccessError(res, error, 'Não foi possível validar o código.')
-    }
-  }
-
   static async verifyEmail(req: Request, res: Response): Promise<Response> {
     const token = str(req.body['token'])
     if (!token) return sendError(res, 400, 'O link de confirmação está incompleto.')
